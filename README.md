@@ -72,8 +72,14 @@ playwright install chromium
 ## Running Tests
 
 ```bash
-# Run the full suite (28 tests, ~10 min)
+# Run the full suite (28 tests, ~7 min)
 python -m pytest
+
+# Full run that also emails the report (needs EMAIL_PASSWORD set)
+python -m pytest --send-email
+
+# Run without a visible browser window (scheduled / CI runs)
+python -m pytest --headless
 
 # Run with minimal output
 python -m pytest --tb=no -q
@@ -85,7 +91,19 @@ python -m pytest tests/test_bombaytimes_flow.py::test_bollywood_article_detail_f
 python -m pytest tests/test_bombaytimes_flow.py::test_bollywood_article_detail_flow tests/test_bombaytimes_flow.py::test_amp_page_validation
 ```
 
-The HTML report is saved to `reports/bt_report.html` after every run.
+The HTML report is saved to `reports/bt_report.html` after every run, and a
+timestamped copy is kept in `reports/history/<date_time>/`.
+
+- **Email is opt-in**: pass `--send-email` (or set `SEND_EMAIL=1`). Single-test
+  debug runs no longer send mail.
+- **Headless**: pass `--headless` (or set `HEADLESS=1`).
+- **Retries**: each failing test is retried once after 5 s (`--reruns 1` in
+  `pytest.ini`) to absorb network blips; pass `-p no:rerunfailures` to disable.
+- **Canonical / GA checks fail the test**: if any page in a test has a
+  canonical-URL mismatch or no GA calls, the test is marked FAILED with the
+  details.
+- **Fallback warnings**: if a menu link can't be clicked and the test opens the
+  URL directly instead, the report shows a ⚠ warning on that test.
 
 ---
 
@@ -122,7 +140,7 @@ _EMAIL_CONFIG = {
 
 ## Notes
 
-- Tests run in **headed** Chrome (browser is visible) — change `headless=False` → `headless=True` in the `browser` fixture inside `conftest.py` for CI/headless mode.
+- Tests run in **headed** Chrome (browser is visible) by default — use `--headless` for CI.
 - Selectors prefer ARIA roles with href fallbacks; update them if the site markup changes.
 - Test order is fixed (file order); `@pytest.mark.order(1)` pins the first test.
 - Screenshots of failures are embedded in the HTML report.

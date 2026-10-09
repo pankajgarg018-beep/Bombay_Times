@@ -21,7 +21,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Entertainment"):
             return
         if not self.click_href_contains("/entertainment"):
-            self.goto("/entertainment")
+            self.fallback_goto("/entertainment")
 
     def click_bollywood(self):
         if self.click_role("button", "Bollywood"):
@@ -29,7 +29,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Bollywood"):
             return
         if not self.click_href_contains("/entertainment/bollywood"):
-            self.goto("/entertainment/bollywood")
+            self.fallback_goto("/entertainment/bollywood")
 
     # --- Lifestyle flow ---
     def click_lifestyle(self):
@@ -38,7 +38,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Lifestyle"):
             return
         if not self.click_href_contains("/lifestyle"):
-            self.goto("/lifestyle")
+            self.fallback_goto("/lifestyle")
 
     def click_pawsome(self):
         if self.click_role("button", "Pawsome"):
@@ -46,7 +46,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Pawsome"):
             return
         if not self.click_href_contains("/lifestyle/pawsome"):
-            self.goto("/lifestyle/pawsome")
+            self.fallback_goto("/lifestyle/pawsome")
 
     # --- Dining flow ---
     def click_dining(self):
@@ -55,7 +55,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Dining"):
             return
         if not self.click_href_contains("/dining"):
-            self.goto("/dining")
+            self.fallback_goto("/dining")
 
     def click_reviews(self):
         if self.click_role("button", "Reviews"):
@@ -63,7 +63,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Reviews"):
             return
         if not self.click_href_contains("/dining/reviews"):
-            self.goto("/dining/reviews")
+            self.fallback_goto("/dining/reviews")
 
     # --- Travel flow ---
     def click_travel(self):
@@ -72,7 +72,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Travel"):
             return
         if not self.click_href_contains("/travel"):
-            self.goto("/travel")
+            self.fallback_goto("/travel")
 
     def click_india(self):
         if self.click_role("button", "India"):
@@ -80,7 +80,7 @@ class HomePage(BasePage):
         if self.click_role("link", "India"):
             return
         if not self.click_href_contains("/travel/india"):
-            self.goto("/travel/india")
+            self.fallback_goto("/travel/india")
 
     # --- People / Interviews ---
     def click_people(self):
@@ -89,7 +89,7 @@ class HomePage(BasePage):
         if self.click_role("link", "People"):
             return
         if not self.click_href_contains("/people"):
-            self.goto("/people")
+            self.fallback_goto("/people")
 
     def click_interviews(self):
         if self.click_role("button", "Interviews"):
@@ -97,7 +97,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Interviews"):
             return
         if not self.click_href_contains("/people/interviews"):
-            self.goto("/people/interviews")
+            self.fallback_goto("/people/interviews")
 
     # --- Specials / Take Two ---
     def click_specials(self):
@@ -106,7 +106,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Specials"):
             return
         if not self.click_href_contains("/specials"):
-            self.goto("/specials")
+            self.fallback_goto("/specials")
 
     def click_take_two(self):
         if self.click_role("button", "Take Two"):
@@ -114,7 +114,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Take Two"):
             return
         if not self.click_href_contains("/specials/take-two"):
-            self.goto("/specials/take-two")
+            self.fallback_goto("/specials/take-two")
 
     # --- Astro / Trends ---
     def click_astro(self):
@@ -123,7 +123,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Astro"):
             return
         if not self.click_href_contains("/astro"):
-            self.goto("/astro")
+            self.fallback_goto("/astro")
 
     def click_trends(self):
         if self.click_role("button", "Trends"):
@@ -131,7 +131,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Trends"):
             return
         if not self.click_href_contains("/astro/trends"):
-            self.goto("/astro/trends")
+            self.fallback_goto("/astro/trends")
 
     # --- BT Picks / Electronics ---
     def click_bt_picks(self):
@@ -140,7 +140,7 @@ class HomePage(BasePage):
         if self.click_role("link", "BT Picks"):
             return
         if not self.click_href_contains("/bt-picks"):
-            self.goto("/bt-picks")
+            self.fallback_goto("/bt-picks")
 
     def click_electronics(self):
         if self.click_role("button", "Electronics"):
@@ -148,7 +148,7 @@ class HomePage(BasePage):
         if self.click_role("link", "Electronics"):
             return
         if not self.click_href_contains("/bt-picks/electronics"):
-            self.goto("/bt-picks/electronics")
+            self.fallback_goto("/bt-picks/electronics")
 
     # --- Intimate Diaries ---
     def click_intimate_diaries(self):
@@ -169,7 +169,7 @@ class HomePage(BasePage):
             except Exception:
                 pass
         # Direct navigation — skips all slow role/href fallback chains
-        self.goto("/intimate-diaries")
+        self.fallback_goto("/intimate-diaries")
 
     # --- Search flow ---
     def open_search(self):
@@ -270,13 +270,27 @@ class HomePage(BasePage):
             pass
 
     def click_logo(self):
-        # Try common logo patterns and fallbacks
-        tried = self.click_role("link", "Bombay Times")
-        if not tried:
-            tried = self.click_href_contains("https://www.bombaytimes.com/")
-        if not tried:
-            # relative home link
-            self.click_href_contains("/")
+        """Click the header logo and make sure we land on the homepage.
+
+        Some pages (e.g. /intimate-diaries) contain several links named
+        "Bombay Times", so get_by_role() hits a strict-mode violation; and the
+        old a[href*="/"] fallback clicked the first article link on the page.
+        Target the header logo anchor (a.newlogo / a[href='/']) explicitly and
+        fall back to direct navigation if the URL is not the homepage.
+        """
+        home_url = f"{self.base_url}/"
+        for sel in ["a.newlogo", "a[href='/']", f"a[href='{home_url}']"]:
+            try:
+                loc = self.page.locator(sel).first
+                if loc.count() == 0:
+                    continue
+                loc.click(timeout=5000)
+                self.page.wait_for_url(home_url, timeout=10000)
+                return
+            except Exception:
+                continue
+        # Final fallback: direct navigation — always lands on the homepage
+        self.fallback_goto("")
 
     def open_overflow_menu(self):
         """Open the three-dot / overflow menu contained in `div.b-none`.
@@ -356,7 +370,7 @@ class HomePage(BasePage):
         if self.click_href_contains("/festival"):
             return True
         # Final fallback: direct navigation — always lands on the right page
-        self.goto("/festivals")
+        self.fallback_goto("/festivals")
         return True
 
     def click_photo_stories(self):
@@ -381,7 +395,11 @@ class HomePage(BasePage):
         return False
 
     def click_web_stories(self):
-        # Web Stories are under /visual-stories
+        # Web Stories are under /visual-stories. Match the exact listing href:
+        # "Web Stories" by role matches 3 links (strict-mode error), and
+        # href*="/visual-stories" first hits the always-scrolling top marquee.
+        if self.click("a[href='/visual-stories'] >> nth=0", timeout=5000):
+            return True
         if self.click_role("link", "Web Stories"):
             return True
         if self.click_href_contains("/visual-stories"):
@@ -394,7 +412,10 @@ class HomePage(BasePage):
         return False
 
     def click_videos(self):
-        # Latest Videos -> /latest-videos
+        # Latest Videos -> /latest-videos. "Videos" by role matches 3 links
+        # (strict-mode error), so try the exact listing href first.
+        if self.click("a[href='/latest-videos'] >> nth=0", timeout=5000):
+            return True
         if self.click_role("link", "Videos"):
             return True
         if self.click_href_contains("/latest-videos"):

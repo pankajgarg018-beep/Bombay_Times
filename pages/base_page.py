@@ -1,4 +1,13 @@
+import logging
+
 from playwright.sync_api import Page
+
+logger = logging.getLogger(__name__)
+
+# Every time a click_* helper gives up on clicking and opens the URL directly,
+# it is recorded here. conftest.py attaches these to the running test as
+# warnings, so a broken menu link is visible in the report instead of hidden.
+FALLBACK_EVENTS: list = []
 
 
 class BasePage:
@@ -20,6 +29,14 @@ class BasePage:
             self.page.wait_for_load_state("load", timeout=10000)
         except Exception:
             pass
+
+    def fallback_goto(self, path: str = ""):
+        """Open *path* directly because the link could not be clicked, and record it."""
+        url = f"{self.base_url}{path or '/'}"
+        msg = f"Link click failed; opened {url} directly (fallback)"
+        logger.warning(msg)
+        FALLBACK_EVENTS.append(msg)
+        self.goto(path)
 
     def click(self, locator, timeout: int = 10000):
         """Click a locator with a visible check and explicit wait."""

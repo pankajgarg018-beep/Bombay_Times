@@ -22,3 +22,4 @@ Pipfile
 Pipfile.lock
 .venv/
 .test-artifacts/
+reports/history/

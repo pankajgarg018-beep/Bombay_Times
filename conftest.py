@@ -17,8 +17,10 @@ import base64
 import datetime
 import pathlib
 import platform
+import shutil
 import pytest
 from playwright.sync_api import sync_playwright
+from pages.base_page import FALLBACK_EVENTS
 
 # ── HTML escape helper ────────────────────────────────────────────────────────
 def _esc(text: str) -> str:
@@ -47,7 +49,7 @@ _EMAIL_CONFIG: dict = {
     "use_tls":   os.environ.get("EMAIL_USE_TLS", "true").lower() in ("true", "1", "yes"),
     "from_addr": os.environ.get("EMAIL_FROM", "pankajgarg018@gmail.com"),       # sender e-mail address
     "username":  os.environ.get("EMAIL_USER", "pankajgarg018@gmail.com"),       # leave empty for anonymous relay
-    "password":  os.environ.get("EMAIL_PASSWORD", "sbyb iowh cpso qtlj"),
+    "password":  os.environ.get("EMAIL_PASSWORD", ""),   # never hard-code — set EMAIL_PASSWORD
     "to_addrs":  ["Pankaj.garg1@timesofindia.com"],
 }
 
@@ -69,19 +71,42 @@ _session: dict = {
     "tests": [],
     "start_time": None,
     "env": {},
+    "send_email": False,
+    "headless": False,
 }
+
+# Per-test start offsets into the shared result stores (set in setup phase)
+_cat_start_key      = pytest.StashKey()
+_fallback_start_key = pytest.StashKey()
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("1", "true", "yes")
 
 
 # ── Pytest hooks & fixtures ───────────────────────────────────────────────────
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--send-email", action="store_true", default=False,
+        help="Email the report after the run (or set SEND_EMAIL=1).",
+    )
+    parser.addoption(
+        "--headless", action="store_true", default=False,
+        help="Run Chrome without a visible window (or set HEADLESS=1).",
+    )
+
 
 def pytest_configure(config):
     pathlib.Path("reports").mkdir(exist_ok=True)
     pathlib.Path(".test-artifacts").mkdir(exist_ok=True)
     _session["start_time"] = datetime.datetime.now()
+    _session["send_email"] = config.getoption("--send-email") or _env_flag("SEND_EMAIL")
+    _session["headless"]   = config.getoption("--headless") or _env_flag("HEADLESS")
     _session["env"] = {
         "Project": "BombayTimes Automation",
         "Base URL": "https://www.bombaytimes.com",
-        "Browser": "Chromium (headed)",
+        "Browser": "Chromium (headless)" if _session["headless"] else "Chromium (headed)",
         "OS": platform.platform(),
         "Python": sys.version.split()[0],
         "Pytest": pytest.__version__,
@@ -293,10 +318,11 @@ def browser(playwright_instance):
         if os.path.exists(p):
             exe = p
             break
+    headless = _session["headless"]
     b = (
-        playwright_instance.chromium.launch(executable_path=exe, headless=False)
+        playwright_instance.chromium.launch(executable_path=exe, headless=headless)
         if exe
-        else playwright_instance.chromium.launch(headless=False)
+        else playwright_instance.chromium.launch(headless=headless)
     )
     yield b
     b.close()
@@ -318,8 +344,29 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     rep = outcome.get_result()
 
+    if rep.when == "setup":
+        # Remember where this test's entries start in the shared stores
+        item.stash[_cat_start_key] = len(item.session.stash.get(_cat_store_key, []))
+        item.stash[_fallback_start_key] = len(FALLBACK_EVENTS)
+        return
+
     if rep.when != "call":
         return
+
+    # Canonical / GA checks in _nav_and_validate only record PASS/FAIL. Fail
+    # the test here if any of its pages failed, so the pass count is honest.
+    cat_new = item.session.stash.get(_cat_store_key, [])[item.stash.get(_cat_start_key, 0):]
+    check_failures = [
+        f"{r['page_name']}: {kind} FAIL - {r[kind.lower() + '_error'] or 'no details'}"
+        for r in cat_new
+        for kind in ("Canonical", "GA")
+        if r.get(kind.lower() + "_status") == "FAIL"
+    ]
+    if check_failures and rep.passed:
+        rep.outcome = "failed"
+        rep.longrepr = "Page validation failed:\n  " + "\n  ".join(check_failures)
+
+    warnings = FALLBACK_EVENTS[item.stash.get(_fallback_start_key, 0):]
 
     screenshot_b64 = None
     pg = item.funcargs.get("page")
@@ -354,6 +401,7 @@ def pytest_runtest_makereport(item, call):
         "error": error_msg,
         "logs": log_output,
         "screenshot_b64": screenshot_b64,
+        "warnings": list(warnings),
         "timestamp": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
     })
 
@@ -363,7 +411,8 @@ def pytest_sessionfinish(session, exitstatus):
     start_time = _session["start_time"] or end_time
     duration = round((end_time - start_time).total_seconds(), 1)
 
-    tests = _session["tests"]
+    # With --reruns a test can be recorded more than once; keep its final attempt
+    tests = list({t["name"]: t for t in _session["tests"]}.values())
     passed = sum(1 for t in tests if t["outcome"] == "passed")
     failed = sum(1 for t in tests if t["outcome"] == "failed")
     skipped = sum(1 for t in tests if t["outcome"] == "skipped")
@@ -460,22 +509,46 @@ def pytest_sessionfinish(session, exitstatus):
         author_page=author_page_data,
     )
 
-    # ── Send email report (additional final step — never blocks execution) ────
-    _amp_result_list = [
-        home_amp_data, amp_data, photo_amp_data, bt_picks_amp_data,
-        intimate_diaries_amp_data, festival_amp_data, astro_trends_amp_data,
-    ]
-    _send_report_email(
-        report_path  = pathlib.Path("reports") / "bt_report.html",
-        passed       = passed,
-        failed       = failed,
-        skipped      = skipped,
-        duration     = duration,
-        start_time   = start_time,
-        end_time     = end_time,
-        amp_results  = _amp_result_list,
-        sitemap_data = sitemap_rss_data,
-    )
+    # ── Console summary of navigation fallbacks ───────────────────────────────
+    fallback_tests = [t for t in tests if t.get("warnings")]
+    if fallback_tests:
+        print(f"\n  [Warnings] {len(fallback_tests)} test(s) used a direct-URL fallback:")
+        for t in fallback_tests:
+            for w in t["warnings"]:
+                print(f"    - {t['name']}: {w}")
+
+    # ── Send email report (opt-in: --send-email or SEND_EMAIL=1) ──────────────
+    if _session["send_email"]:
+        _amp_result_list = [
+            home_amp_data, amp_data, photo_amp_data, bt_picks_amp_data,
+            intimate_diaries_amp_data, festival_amp_data, astro_trends_amp_data,
+        ]
+        _send_report_email(
+            report_path  = pathlib.Path("reports") / "bt_report.html",
+            passed       = passed,
+            failed       = failed,
+            skipped      = skipped,
+            duration     = duration,
+            start_time   = start_time,
+            end_time     = end_time,
+            amp_results  = _amp_result_list,
+            sitemap_data = sitemap_rss_data,
+        )
+    else:
+        print("\n  [Email] Skipped (run with --send-email or set SEND_EMAIL=1 to send).")
+
+    # ── Keep a timestamped copy of this run's report ──────────────────────────
+    try:
+        archive = pathlib.Path("reports") / "history" / start_time.strftime("%Y-%m-%d_%H%M%S")
+        archive.mkdir(parents=True, exist_ok=True)
+        for name in ("bt_report.html", "bt_report.pdf"):
+            src = pathlib.Path("reports") / name
+            # Only archive a PDF produced by this run (it is made by the email step)
+            if src.exists() and src.stat().st_mtime >= start_time.timestamp():
+                shutil.copy2(src, archive / name)
+        print(f"  [Report] Archived to {archive}")
+    except Exception as exc:
+        print(f"  [Report] Could not archive report: {exc}")
 
 
 # ── Custom HTML report generator ──────────────────────────────────────────────
@@ -1602,9 +1675,23 @@ def _write_report(tests, passed, failed, skipped, duration, start_time, end_time
         if t["error"]:
             last = t["error"].strip().splitlines()[-1][:120]
             err_preview = f"<span class='err-prev'>{_esc(last)}</span>"
+        warnings = t.get("warnings") or []
+        if warnings:
+            err_preview += (
+                f"<span class='err-prev' style='color:#b35c00'>"
+                f"⚠ {len(warnings)} fallback(s): link click failed, URL opened directly</span>"
+            )
 
         # Build expandable detail
         parts = []
+        if warnings:
+            parts.append(
+                f"<div class='dsec'>"
+                f"<div class='dlbl'>⚠ Navigation Fallbacks</div>"
+                f"<pre class='err-blk' style='color:#7a4100;background:#fff8e6;border-color:#ffe2a8'>"
+                f"{_esc(chr(10).join(warnings))}</pre>"
+                f"</div>"
+            )
         if t["logs"]:
             parts.append(
                 f"<div class='dsec'>"
@@ -1912,6 +1999,13 @@ def _send_report_email(report_path, passed, failed, skipped, duration,
 
     if not cfg.get("enabled", True):
         print("\n  [Email] Email reporting is disabled (_EMAIL_CONFIG['enabled'] = False).")
+        return
+
+    if cfg.get("username") and not cfg.get("password"):
+        print(
+            "\n  [Email] EMAIL_PASSWORD is not set — skipping email report.\n"
+            "          PowerShell: $env:EMAIL_PASSWORD = '<16-char app password>'"
+        )
         return
 
     smtp_host = cfg.get("smtp_host", "").strip()

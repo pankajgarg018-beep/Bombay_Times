@@ -4,6 +4,7 @@ import logging
 import pathlib
 import re
 import time
+from urllib.parse import urljoin, urlparse
 
 import pytest
 from playwright.sync_api import expect
@@ -29,6 +30,17 @@ _shared: dict = {
     "astro_trends_article_url":     None,   # populated by test_astro_trends_detail_flow
     "astro_trends_amp_url":         None,   # amphtml href read directly from the Astro Trends page
 }
+
+
+def _assert_on_homepage(page):
+    """Assert the browser is on the homepage itself, not just any bombaytimes.com page.
+
+    A plain startswith("https://www.bombaytimes.com/") check passes for every
+    page on the site, which hid failed logo clicks as "Returned to homepage".
+    """
+    parsed = urlparse(page.url)
+    assert parsed.netloc == "www.bombaytimes.com" and parsed.path in ("", "/"), \
+        f"Expected the homepage, got: {page.url}"
 
 
 # ── Per-page canonical + GA validation helper ─────────────────────────────────
@@ -447,7 +459,7 @@ def test_home_page_amp_validation(page, home_page_amp_report_store):
     logger.info("Navigating back to homepage (cleanup)")
     _safe_goto_home_hp()
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_home_page_amp_validation ===")
 
@@ -472,7 +484,7 @@ def test_lifestyle_and_pawsome_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_lifestyle_and_pawsome_flow ===")
 
@@ -497,7 +509,7 @@ def test_dining_and_reviews_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_dining_and_reviews_flow ===")
 
@@ -522,7 +534,7 @@ def test_travel_and_india_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_travel_and_india_flow ===")
 
@@ -547,7 +559,7 @@ def test_people_and_interviews_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_people_and_interviews_flow ===")
 
@@ -572,7 +584,7 @@ def test_specials_and_take_two_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_specials_and_take_two_flow ===")
 
@@ -597,7 +609,7 @@ def test_astro_and_trends_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_astro_and_trends_flow ===")
 
@@ -622,7 +634,7 @@ def test_bt_picks_and_electronics_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_bt_picks_and_electronics_flow ===")
 
@@ -649,7 +661,7 @@ def test_intimate_diaries_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
 
     # ── Festival (overflow menu) — executes BEFORE Photo Stories ─────────────
@@ -667,7 +679,7 @@ def test_intimate_diaries_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage after Festival")
 
     # ── Photo Stories (overflow menu) ─────────────────────────────────────────
@@ -685,7 +697,7 @@ def test_intimate_diaries_flow(page, category_val_store):
 
     home.click_logo()
     logger.info("After logo click: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
 
     # ── Web Stories (overflow menu) ───────────────────────────────────────────
@@ -808,7 +820,7 @@ def test_festival_detail_flow(page, category_val_store):
         home.goto("")
 
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_festival_detail_flow ===")
 
@@ -1059,7 +1071,7 @@ def test_festival_amp_validation(page, festival_amp_report_store, category_val_s
     logger.info("Navigating back to homepage (cleanup)")
     _safe_goto_home_fest()
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_festival_amp_validation ===")
 
@@ -1188,7 +1200,7 @@ def test_bollywood_article_detail_flow(page, category_val_store):
         home.goto("")
 
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_bollywood_article_detail_flow ===")
 
@@ -1438,7 +1450,7 @@ def test_author_page_validation(page, author_page_report_store):
     logger.info("Navigating back to homepage (cleanup)")
     _safe_goto_home_au()
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_author_page_validation ===")
 
@@ -1689,7 +1701,7 @@ def test_amp_page_validation(page, amp_report_store, category_val_store):
     logger.info("Navigating back to homepage (cleanup)")
     _safe_goto_home()
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_amp_page_validation ===")
 
@@ -1783,7 +1795,7 @@ def test_photo_story_detail_flow(page, category_val_store):
         home.goto("")
 
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_photo_story_detail_flow ===")
 
@@ -2037,7 +2049,7 @@ def test_photo_story_amp_validation(page, photo_amp_report_store, category_val_s
     logger.info("Navigating back to homepage (cleanup)")
     _safe_goto_home_ps()
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_photo_story_amp_validation ===")
 
@@ -2093,20 +2105,29 @@ def test_visual_story_detail_flow(page, category_val_store):
     ]
 
     def _click_first_visual_story():
+        # Story cards sit in an animated/auto-scrolling container, so Playwright's
+        # "stable" actionability check never passes and loc.click() times out.
+        # Read the card's href and navigate to it directly instead of clicking.
         for sel in _visual_selectors:
             try:
                 loc = page.locator(sel).first
                 count = loc.count()
                 logger.debug("Visual selector '%s' → %d element(s)", sel, count)
-                if count > 0:
-                    logger.info("Clicking first visual story using selector: %s", sel)
-                    loc.click()
-                    return
+                if count == 0:
+                    continue
+                href = loc.get_attribute("href") or ""
+                if "/visual-stories/" not in href:
+                    logger.debug("Visual selector '%s' href is not a story: %r", sel, href)
+                    continue
+                target = urljoin(page.url, href)
+                logger.info("Opening first visual story via href (selector: %s): %s", sel, target)
+                page.goto(target, wait_until="domcontentloaded", timeout=30000)
+                return
             except Exception as exc:
-                logger.debug("Visual selector '%s' raised: %s", sel, exc)
+                logger.warning("Visual selector '%s' failed: %s", sel, exc)
                 continue
-        logger.error("No visual story selector matched on listing page")
-        pytest.fail("Could not find any visual story card to click on the listing page")
+        logger.error("No visual story link found on listing page")
+        pytest.fail("Could not find any visual story link on the listing page")
 
     # ── Step 4: Detail page — 5 s hold + canonical + GA ───────────────────────
     try:
@@ -2126,7 +2147,7 @@ def test_visual_story_detail_flow(page, category_val_store):
         home.goto("")
 
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_visual_story_detail_flow ===")
 
@@ -2220,7 +2241,7 @@ def test_latest_video_detail_flow(page, category_val_store):
         home.goto("")
 
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_latest_video_detail_flow ===")
 
@@ -2334,7 +2355,7 @@ def test_bt_picks_detail_flow(page, category_val_store):
         home.goto("")
 
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_bt_picks_detail_flow ===")
 
@@ -2587,7 +2608,7 @@ def test_bt_picks_amp_validation(page, bt_picks_amp_report_store, category_val_s
     logger.info("Navigating back to homepage (cleanup)")
     _safe_goto_home_bt()
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_bt_picks_amp_validation ===")
 
@@ -2693,7 +2714,7 @@ def test_intimate_diaries_detail_flow(page, category_val_store):
         home.goto("")
 
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_intimate_diaries_detail_flow ===")
 
@@ -2946,7 +2967,7 @@ def test_intimate_diaries_amp_validation(page, intimate_diaries_amp_report_store
     logger.info("Navigating back to homepage (cleanup)")
     _safe_goto_home_id()
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_intimate_diaries_amp_validation ===")
 
@@ -3042,7 +3063,7 @@ def test_astro_trends_detail_flow(page, category_val_store):
         home.goto("")
 
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_astro_trends_detail_flow ===")
 
@@ -3293,7 +3314,7 @@ def test_astro_trends_amp_validation(page, astro_trends_amp_report_store, catego
     logger.info("Navigating back to homepage (cleanup)")
     _safe_goto_home_astro()
     logger.info("URL after return: %s", page.url)
-    assert page.url.startswith("https://www.bombaytimes.com/")
+    _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
     logger.info("=== END: test_astro_trends_amp_validation ===")
 
