@@ -10,6 +10,7 @@ End-to-end validation framework for [bombaytimes.com](https://www.bombaytimes.co
 |---|---|
 | Category navigation | Entertainment, Lifestyle, Dining, Travel, People, Specials, Astro, BT Picks |
 | Article detail pages | Bollywood, Photo Story, BT Picks, Intimate Diaries, Festival, Astro Trends |
+| Infinite scroll | Scroll an article slowly; the next 4 articles load, become visible and update the URL |
 | Canonical URLs | Every navigated page – matches opened URL |
 | Google Analytics | GA / GTM network calls fire on every page |
 | AMP pages | Home Page, Bollywood, Photo Story, BT Picks, Intimate Diaries, Festival, Astro Trends |
@@ -17,7 +18,7 @@ End-to-end validation framework for [bombaytimes.com](https://www.bombaytimes.co
 | Sitemap & RSS | 8 sitemap URLs + 1 RSS feed – HTTP 200 + valid XML |
 | Search flow | Search bar opens, keyword submitted, results page reached |
 
-**28 automated test cases** run sequentially and produce a full HTML + PDF report.
+**29 automated test cases** run sequentially and produce a full HTML + PDF report.
 
 ---
 
@@ -42,7 +43,7 @@ BT_New/
 │   └── helpers.py           # safe_click() utility (available for use in custom extensions)
 │
 ├── tests/
-│   └── test_bombaytimes_flow.py  # All 28 test cases
+│   └── test_bombaytimes_flow.py  # All 29 test cases
 │
 └── reports/
     ├── bt_report.html        # Generated after each run
@@ -72,7 +73,7 @@ playwright install chromium
 ## Running Tests
 
 ```bash
-# Run the full suite (28 tests, ~7 min)
+# Run the full suite (29 tests, ~8 min)
 python -m pytest
 
 # Full run that also emails the report (needs EMAIL_PASSWORD set)

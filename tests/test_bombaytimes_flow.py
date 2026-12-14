@@ -1706,6 +1706,90 @@ def test_amp_page_validation(page, amp_report_store, category_val_store):
     logger.info("=== END: test_amp_page_validation ===")
 
 
+# Number of next articles the infinite-scroll test scrolls through, then stops
+_INFINITE_SCROLL_ARTICLES = 4
+# Scroll slowly like a reader: the next article does not load if the page is
+# scrolled past the end too quickly.
+_SCROLL_STEP_PX = 400
+_SCROLL_PAUSE_MS = 1000
+_SCROLL_MAX_STEPS = 150
+
+
+def test_article_infinite_scroll(page):
+    """
+    Article detail pages load the next article as the reader scrolls down.
+    1. Open a Bollywood article (the one test_bollywood_article_detail_flow
+       opened, else the first article on the Bollywood listing).
+    2. Scroll down. Each time the next article loads, check that its headline
+       is visible on screen and the URL changes to that article.
+    3. Stop after _INFINITE_SCROLL_ARTICLES next articles.
+    """
+    logger.info("=== START: test_article_infinite_scroll ===")
+    home = HomePage(page)
+    headline_sel = "h1.story-title, div.articl-section h1"
+    article_url_re = re.compile(r"^https://www\.bombaytimes\.com/.+/\d+/?$")
+
+    # ── Step 1: Open the starting article ─────────────────────────────────────
+    start_url = _shared.get("bollywood_article_url") or ""
+    if not article_url_re.match(start_url):
+        logger.info("No stored article URL — picking the first article on the Bollywood listing")
+        home.goto("/entertainment/bollywood")
+        hrefs = page.eval_on_selector_all(
+            "a[href*='/entertainment/bollywood/']",
+            "els => els.map(e => e.href)",
+        )
+        start_url = next((h for h in hrefs if article_url_re.match(h)), "")
+        assert start_url, "Could not find an article on the Bollywood listing page"
+
+    try:
+        logger.info("Opening article: %s", start_url)
+        home.goto(start_url.replace(home.base_url, ""))
+        page.wait_for_selector(headline_sel, timeout=15000)
+        seen = [page.url]
+        logger.info("Article 0 (start): %s", page.url)
+
+        # ── Step 2: Scroll until each next article is visible ─────────────────
+        for _ in range(_SCROLL_MAX_STEPS):
+            if len(seen) > _INFINITE_SCROLL_ARTICLES:
+                break   # Step 3: enough articles seen — stop scrolling
+            page.mouse.wheel(0, _SCROLL_STEP_PX)
+            page.wait_for_timeout(_SCROLL_PAUSE_MS)
+
+            headlines = page.locator(headline_sel)
+            n = len(seen)
+            logger.debug("Scroll y=%s height=%s headlines=%d url=%s",
+                         page.evaluate("Math.round(scrollY)"),
+                         page.evaluate("document.documentElement.scrollHeight"),
+                         headlines.count(), page.url)
+            if headlines.count() <= n:
+                continue   # next article not loaded yet — keep scrolling
+            # The site switches the URL to the article the reader has scrolled to
+            current_url = page.url
+            if current_url in seen:
+                continue   # loaded below, but not scrolled to yet
+            next_headline = headlines.nth(n)
+            assert next_headline.is_visible(), f"Article {n}: headline is not visible on the page"
+            assert article_url_re.match(current_url), f"Article {n}: URL is not an article URL: {current_url}"
+            seen.append(current_url)
+            logger.info("PASS: Article %d visible: %s | %s",
+                        n, next_headline.inner_text().strip()[:70], current_url)
+
+        loaded = len(seen) - 1
+        assert loaded >= _INFINITE_SCROLL_ARTICLES, (
+            f"Infinite scroll showed only {loaded} of {_INFINITE_SCROLL_ARTICLES} "
+            f"next article(s) after scrolling from {start_url}"
+        )
+        logger.info("PASS: Infinite scroll working — %d next articles loaded and visible", loaded)
+
+    finally:
+        logger.info("Navigating back to homepage (cleanup)")
+        home.goto("")
+
+    _assert_on_homepage(page)
+    logger.info("PASS: Returned to homepage")
+    logger.info("=== END: test_article_infinite_scroll ===")
+
+
 def test_photo_story_detail_flow(page, category_val_store):
     """
     1. Navigate directly to Photo Stories listing → 5 s hold + canonical + GA.
