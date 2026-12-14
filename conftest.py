@@ -34,16 +34,16 @@ def _esc(text: str) -> str:
 
 
 # ── Email reporting configuration ────────────────────────────────────────────
-# Fill in smtp_host / from_addr / username / password here OR set the
-# corresponding environment variables before running the suite.
-# Leave smtp_host empty (or unset EMAIL_SMTP_HOST) to skip email sending.
-#
-# Common SMTP servers:
-#   Office 365 / Exchange Online : smtp.office365.com  port=587  use_tls=True
+# method "outlook" (default): hand the mail to classic desktop Outlook on this
+#   PC, which sends it from outlook_account. No password stored; classic
+#   Outlook must be set up with that account and pywin32 installed.
+# method "smtp": send through smtp_host with username / EMAIL_PASSWORD.
 #   Gmail (app password needed)  : smtp.gmail.com      port=587  use_tls=True
 #   Internal relay (no auth)     : <your-relay-host>   port=25   use_tls=False
 _EMAIL_CONFIG: dict = {
     "enabled":   True,
+    "method":    os.environ.get("EMAIL_METHOD", "outlook").strip().lower(),
+    "outlook_account": os.environ.get("EMAIL_OUTLOOK_ACCOUNT", "pankaj.garg1@timesofindia.com"),
     "smtp_host": os.environ.get("EMAIL_SMTP_HOST",   "smtp.gmail.com"),   # required — e.g. "smtp.office365.com"
     "smtp_port": int(os.environ.get("EMAIL_SMTP_PORT", "587")),
     "use_tls":   os.environ.get("EMAIL_USE_TLS", "true").lower() in ("true", "1", "yes"),
@@ -1980,6 +1980,47 @@ def _generate_pdf_report(html_path: pathlib.Path) -> pathlib.Path:
 
 # ── Email report sender ───────────────────────────────────────────────────────
 
+def _send_via_outlook(account, to_addrs, subject, html_body, pdf_path):
+    """Send the report through classic desktop Outlook from *account*.
+
+    Raises with a clear message if classic Outlook is not set up, so the
+    caller's error handler prints it.
+    """
+    import winreg
+    try:
+        import win32com.client
+    except ImportError:
+        raise RuntimeError("pywin32 is not installed — run: python -m pip install pywin32")
+
+    # Without a profile, starting Outlook opens its setup wizard and waits forever
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
+                            r"Software\Microsoft\Office\16.0\Outlook\Profiles") as key:
+            winreg.EnumKey(key, 0)
+    except OSError:
+        raise RuntimeError(
+            "classic Outlook is not set up on this PC — open classic Outlook once "
+            f"and sign in as {account}"
+        )
+
+    outlook = win32com.client.Dispatch("Outlook.Application")
+    accounts = list(outlook.Session.Accounts)
+    sender = next((a for a in accounts if a.SmtpAddress.lower() == account.lower()), None)
+    if sender is None:
+        found = ", ".join(a.SmtpAddress for a in accounts) or "none"
+        raise RuntimeError(f"Outlook account {account} not found (accounts in Outlook: {found})")
+
+    mail = outlook.CreateItem(0)   # 0 = olMailItem
+    mail.SendUsingAccount = sender
+    mail.To = "; ".join(to_addrs)
+    mail.Subject = subject
+    mail.HTMLBody = html_body
+    if pdf_path and pathlib.Path(pdf_path).exists():
+        mail.Attachments.Add(str(pathlib.Path(pdf_path).resolve()))
+    mail.Send()
+    print(f"\n  [Email] Sent via Outlook from {account} to: {', '.join(to_addrs)}")
+
+
 def _send_report_email(report_path, passed, failed, skipped, duration,
                        start_time, end_time, amp_results, sitemap_data):
     """Send the generated HTML report via email.
@@ -2001,7 +2042,9 @@ def _send_report_email(report_path, passed, failed, skipped, duration,
         print("\n  [Email] Email reporting is disabled (_EMAIL_CONFIG['enabled'] = False).")
         return
 
-    if cfg.get("username") and not cfg.get("password"):
+    use_outlook = cfg.get("method") == "outlook"
+
+    if not use_outlook and cfg.get("username") and not cfg.get("password"):
         print(
             "\n  [Email] EMAIL_PASSWORD is not set — skipping email report.\n"
             "          PowerShell: $env:EMAIL_PASSWORD = '<16-char app password>'"
@@ -2009,7 +2052,7 @@ def _send_report_email(report_path, passed, failed, skipped, duration,
         return
 
     smtp_host = cfg.get("smtp_host", "").strip()
-    if not smtp_host:
+    if not use_outlook and not smtp_host:
         print(
             "\n  [Email] SMTP host not configured — skipping email report.\n"
             "          Set EMAIL_SMTP_HOST env var or fill _EMAIL_CONFIG['smtp_host'] in conftest.py."
@@ -2325,6 +2368,10 @@ def _send_report_email(report_path, passed, failed, skipped, duration,
             print(f"\n  [Email] Attaching PDF report: {pdf_path.name}  ({pdf_path.stat().st_size:,} bytes)")
         else:
             print("\n  [Email] Warning: PDF unavailable — sending email without attachment.")
+
+        if use_outlook:
+            _send_via_outlook(cfg.get("outlook_account", ""), to_addrs, subject, html_body, pdf_path)
+            return
 
         # ── Connect and send ──────────────────────────────────────────────────
         smtp_port = cfg.get("smtp_port", 587)

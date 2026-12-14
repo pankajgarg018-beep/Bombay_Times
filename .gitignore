@@ -23,3 +23,4 @@ Pipfile.lock
 .venv/
 .test-artifacts/
 reports/history/
+reports/daily_logs/
