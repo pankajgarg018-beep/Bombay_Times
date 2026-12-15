@@ -30,17 +30,10 @@ BT_New/
 ├── pytest.ini               # Pytest settings (logging, test path, markers)
 ├── requirements.txt         # Pinned Python dependencies
 ├── send_report.py           # Standalone script: generate PDF + email the report manually
-├── diagnose_detail_pages.py # Developer utility: inspect DOM selectors (not part of test run)
-│
-├── locators/
-│   └── home_locators.py     # CSS selector constants for homepage elements
 │
 ├── pages/
 │   ├── base_page.py         # BasePage: shared navigation helpers (goto, click, click_role …)
 │   └── home_page.py         # HomePage: all category/menu click methods
-│
-├── utils/
-│   └── helpers.py           # safe_click() utility (available for use in custom extensions)
 │
 ├── tests/
 │   └── test_bombaytimes_flow.py  # All 29 test cases

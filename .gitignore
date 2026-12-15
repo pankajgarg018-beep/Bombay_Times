@@ -23,4 +23,8 @@ Pipfile.lock
 .venv/
 .test-artifacts/
 reports/history/
+reports/*.html
+reports/*.pdf
+reports/*.log
+*.pyc
 reports/daily_logs/

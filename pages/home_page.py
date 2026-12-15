@@ -1,6 +1,5 @@
 from playwright.sync_api import Page
 from .base_page import BasePage
-from locators.home_locators import HomeLocators
 
 
 class HomePage(BasePage):
@@ -8,7 +7,6 @@ class HomePage(BasePage):
 
     def __init__(self, page: Page):
         super().__init__(page)
-        self.loc = HomeLocators
 
     def go_home(self):
         self.goto("")
