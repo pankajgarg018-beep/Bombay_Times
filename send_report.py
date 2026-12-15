@@ -5,11 +5,11 @@ Run this independently — does NOT execute any test cases.
 Usage:
     python send_report.py
 
-Configure your Gmail App Password below (or via environment variables):
-    EMAIL_PASSWORD  →  your 16-character Gmail App Password
+Sends the same way as the test suite (settings live in conftest._EMAIL_CONFIG):
+    default            → classic desktop Outlook, from the office account
+    EMAIL_METHOD=smtp  → SMTP; needs EMAIL_PASSWORD (never hard-code it)
 """
 
-import os
 import pathlib
 import re
 import smtplib
@@ -20,106 +20,15 @@ from email.mime.text      import MIMEText
 from email.mime.base      import MIMEBase
 from email                import encoders
 
-# ── Configuration ─────────────────────────────────────────────────────────────
-SMTP_HOST  = "smtp.gmail.com"
-SMTP_PORT  = 587
-USE_TLS    = True
-FROM_ADDR  = os.environ.get("EMAIL_FROM",     "pankajgarg018@gmail.com")
-USERNAME   = os.environ.get("EMAIL_USER",     "pankajgarg018@gmail.com")
-PASSWORD   = os.environ.get("EMAIL_PASSWORD", "")   # ← paste your 16-char App Password here
-TO_ADDRS   = ["Pankaj.garg1@timesofindia.com"]
+# ── Configuration (shared with the test suite) ───────────────────────────────
+from conftest import _EMAIL_CONFIG, _generate_pdf_report, _send_via_outlook
+
+SMTP_HOST   = _EMAIL_CONFIG["smtp_host"]
+SMTP_PORT   = _EMAIL_CONFIG["smtp_port"]
+FROM_ADDR   = _EMAIL_CONFIG["from_addr"]
+USERNAME    = _EMAIL_CONFIG["username"]
+TO_ADDRS    = _EMAIL_CONFIG["to_addrs"]
 REPORT_PATH = pathlib.Path("reports") / "bt_report.html"
-
-
-# ── PDF generator ─────────────────────────────────────────────────────────────
-def _find_chromium_exe() -> str:
-    """Return Chrome/Chromium executable — mirrors test-suite browser discovery."""
-    candidates = [
-        os.environ.get("CHROME_PATH", ""),
-        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-        r"C:\Program Files\Chromium\Application\chrome.exe",
-        str(pathlib.Path.home() / "AppData" / "Local" / "Google" / "Chrome" / "Application" / "chrome.exe"),
-    ]
-    for c in candidates:
-        if c and pathlib.Path(c).exists():
-            return c
-    # ms-playwright fallback
-    pw_dir = pathlib.Path.home() / "AppData" / "Local" / "ms-playwright"
-    if pw_dir.exists():
-        for item in pw_dir.iterdir():
-            if item.is_dir() and item.name.startswith("chromium-"):
-                for sub in ("chrome-win64", "chrome-win"):
-                    exe = item / sub / "chrome.exe"
-                    if exe.exists():
-                        return str(exe)
-    return None
-
-
-def _generate_pdf() -> pathlib.Path:
-    """Convert reports/bt_report.html to reports/bt_report.pdf using Playwright.
-
-    Uses the existing Chromium installation (avoids headless-shell download).
-    Returns the PDF path on success, None on failure.
-    """
-    from playwright.sync_api import sync_playwright
-
-    pdf_path = REPORT_PATH.with_suffix(".pdf")
-    try:
-        print("\n  [PDF] Generating PDF from HTML report ...")
-        file_uri   = REPORT_PATH.resolve().as_uri()
-        chrome_exe = _find_chromium_exe()
-
-        launch_kwargs = dict(
-            headless=False,
-            args=["--window-position=-10000,-10000", "--window-size=1,1",
-                  "--no-first-run", "--no-default-browser-check",
-                  "--disable-extensions"],
-        )
-        if chrome_exe:
-            launch_kwargs["executable_path"] = chrome_exe
-            print(f"  [PDF] Using Chrome: {chrome_exe}")
-
-        with sync_playwright() as _pw:
-            browser = _pw.chromium.launch(**launch_kwargs)
-            ctx     = browser.new_context()
-            pg      = ctx.new_page()
-            pg.goto(file_uri, wait_until="load", timeout=30000)
-            pg.wait_for_timeout(1500)
-
-            # Inject print-fix CSS to prevent blank trailing pages in PDF
-            pg.evaluate("""
-                () => {
-                    const s = document.createElement('style');
-                    s.textContent = [
-                        'html, body { height: auto !important; overflow: visible !important; }',
-                        '.drow { display: none !important; }',
-                        '.log-blk, .err-blk { max-height: none !important; overflow: visible !important; }',
-                    ].join(' ');
-                    document.head.appendChild(s);
-                }
-            """)
-
-            pg.pdf(
-                path=str(pdf_path),
-                format="A4",
-                print_background=True,
-                margin={
-                    "top":    "12mm",
-                    "right":  "10mm",
-                    "bottom": "12mm",
-                    "left":   "10mm",
-                },
-            )
-            browser.close()
-
-        print(f"  [PDF] Generated: {pdf_path.name}  ({pdf_path.stat().st_size:,} bytes)")
-        return pdf_path
-
-    except Exception as exc:
-        safe_msg = str(exc).encode("ascii", errors="replace").decode()
-        print(f"\n  [PDF] PDF generation failed: {safe_msg}")
-        return None
 
 
 # ── HTML report parser ─────────────────────────────────────────────────────────
@@ -649,25 +558,20 @@ def main():
         print("       Run the test suite first: python -m pytest")
         return
 
-    password = PASSWORD or os.environ.get("EMAIL_PASSWORD", "")
-    if not password:
+    use_outlook = _EMAIL_CONFIG["method"] == "outlook"
+    password = _EMAIL_CONFIG["password"]
+    if not use_outlook and not password:
         print(
-            "\nERROR: Gmail App Password not set.\n"
-            "  Option 1 — Set env var then re-run:\n"
-            "    $env:EMAIL_PASSWORD = 'your-16-char-app-password'\n"
+            "\nERROR: EMAIL_METHOD=smtp but EMAIL_PASSWORD is not set.\n"
+            "    $env:EMAIL_PASSWORD = '<app password>'\n"
             "    python send_report.py\n"
-            "  Option 2 — Edit PASSWORD = '...' directly in this file.\n\n"
-            "How to get a Gmail App Password:\n"
-            "  1. Go to  https://myaccount.google.com/security\n"
-            "  2. Enable 2-Step Verification (if not already on)\n"
-            "  3. Go to  https://myaccount.google.com/apppasswords\n"
-            "  4. App name: 'BT Automation'  →  click Create\n"
-            "  5. Copy the 16-character password shown\n"
+            "  Or leave EMAIL_METHOD unset to send through classic Outlook.\n"
         )
         return
 
     print(f"  Report  : {REPORT_PATH.resolve()}")
-    print(f"  From    : {FROM_ADDR}")
+    print(f"  From    : {_EMAIL_CONFIG['outlook_account'] if use_outlook else FROM_ADDR}"
+          f"  ({'Outlook' if use_outlook else 'SMTP'})")
     print(f"  To      : {', '.join(TO_ADDRS)}")
 
     s = _parse_report(REPORT_PATH)
@@ -675,8 +579,19 @@ def main():
     print(f"  Run     : {s['started']} -> {s['finished']}")
 
     # Generate PDF before building email
-    pdf_path = _generate_pdf()
+    pdf_path = _generate_pdf_report(REPORT_PATH)
     msg = _build_email(s, attach_path=pdf_path)
+
+    if use_outlook:
+        html_body = next(part.get_payload(decode=True).decode("utf-8")
+                         for part in msg.walk() if part.get_content_type() == "text/html")
+        try:
+            _send_via_outlook(_EMAIL_CONFIG["outlook_account"], TO_ADDRS,
+                              msg["Subject"], html_body, pdf_path)
+        except Exception as exc:
+            print(f"\n  Failed to send email via Outlook: {exc}")
+        print("===================================================================\n")
+        return
 
     print(f"\n  Connecting to {SMTP_HOST}:{SMTP_PORT} (STARTTLS) …")
     try:
@@ -690,10 +605,7 @@ def main():
         print(f"  Email sent successfully to: {', '.join(TO_ADDRS)}")
     except smtplib.SMTPAuthenticationError:
         print(
-            "\n  AUTH ERROR: Gmail rejected the password.\n"
-            "  Make sure you used the 16-character App Password,\n"
-            "  not your regular Gmail login password.\n"
-            "  Also confirm 2-Step Verification is enabled on the account."
+            "\n  AUTH ERROR: the SMTP server rejected the username/password."
         )
     except Exception as exc:
         print(f"\n  Failed to send email: {exc}")
