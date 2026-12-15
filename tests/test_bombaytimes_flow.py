@@ -43,13 +43,25 @@ def _assert_on_homepage(page):
         f"Expected the homepage, got: {page.url}"
 
 
+def _wait_for_ga(page, ga_calls, min_ms=1000, max_ms=5000):
+    """Wait until *ga_calls* has an entry (at least *min_ms*, at most *max_ms*).
+
+    Replaces a fixed 5 s pause: most pages fire GA within 1-2 s. Returns seconds waited.
+    """
+    start = time.time()
+    page.wait_for_timeout(min_ms)
+    while not ga_calls and (time.time() - start) * 1000 < max_ms:
+        page.wait_for_timeout(250)
+    return time.time() - start
+
+
 # ── Per-page canonical + GA validation helper ─────────────────────────────────
 
 def _nav_and_validate(page, page_name, nav_fn, logger, store, log_timing=False):
     """
     Navigate to a page via *nav_fn*, then:
       1. Wait up to 15 s for load state.
-      2. Hold for 5 s (visual confirmation, GA listener still active).
+      2. Wait until a GA call is seen (at least 1 s, at most 5 s).
       3. Remove GA listener.
       4. Validate canonical URL matches opened page URL → PASS / FAIL.
       5. Validate ≥1 GA call fired → PASS / FAIL.
@@ -100,8 +112,8 @@ def _nav_and_validate(page, page_name, nav_fn, logger, store, log_timing=False):
             )
         opened_url = page.url
         logger.info("[%s] Page loaded: %s", page_name, opened_url)
-        logger.info("[%s] Holding for 5 s (visual confirmation)...", page_name)
-        page.wait_for_timeout(5000)
+        waited = _wait_for_ga(page, ga_calls)
+        logger.info("[%s] Waited %.1f s for GA calls (%d seen)", page_name, waited, len(ga_calls))
     except Exception as exc:
         _nav_exc = exc
         logger.error("[%s] Navigation/load error: %s", page_name, exc)
@@ -185,14 +197,14 @@ def _nav_and_validate(page, page_name, nav_fn, logger, store, log_timing=False):
         )
         _total = _tm["ga_done"] - _tm["click_start"]
         logger.info(
-            "[%s] ⏱ TOTAL (excl. 5 s hold) — click: %.2f s | load: %.2f s | "
+            "[%s] ⏱ TOTAL (incl. GA wait) — click: %.2f s | load: %.2f s | "
             "canonical: %.3f s | GA: %.3f s | TOTAL: %.2f s",
             page_name,
             _tm["click_done"] - _tm["click_start"],
             _tm["load_done"]  - _tm["load_start"],
             _tm["can_done"]   - _tm["can_start"],
             _tm["ga_done"]    - _tm["ga_start"],
-            _total - 5.0,   # subtract the intentional 5 s visual hold
+            _total,
         )
 
     # ── Screenshot on any failure ─────────────────────────────────────────────
@@ -226,6 +238,276 @@ def _nav_and_validate(page, page_name, nav_fn, logger, store, log_timing=False):
         "screenshot_b64": screenshot_b64,
         "timestamp": timestamp,
     })
+
+
+def _safe_goto_home(page):
+    """Open the homepage even if the current page (e.g. an AMP page) is still loading."""
+    try:
+        page.evaluate("() => { try { window.stop(); } catch(e) {} }")
+    except Exception:
+        pass
+    for wait_until in ("commit", "domcontentloaded", "load"):
+        try:
+            page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=wait_until)
+            return
+        except Exception:
+            continue
+
+
+def _build_amp_url(url: str) -> str:
+    """Insert amp/ before the article's numeric ID: /x/slug/123 -> /x/slug/amp/123."""
+    u = url.rstrip("/")
+    m = re.match(r'^(.*)/(\d{10,})$', u)
+    if m:
+        return f"{m.group(1)}/amp/{m.group(2)}"
+    parts = u.rsplit("/", 1)
+    return f"{parts[0]}/amp/{parts[1]}" if len(parts) == 2 else u
+
+
+# AMP checks for article pages. Each detail test saves its article URL (and the
+# page's amphtml link) in _shared under "<key>_article_url" / "<key>_amp_url";
+# the listing + selectors are only used if that detail test did not run.
+_AMP_PAGES = {
+    "bollywood": {
+        "label": "Bollywood",
+        "listing": "/entertainment/bollywood",
+        "selectors": ["ol.sub-cat-ol li a.right-img-a", "ol.sub-cat-ol li a",
+                      "a.right-img-a", "a[href*='/entertainment/bollywood/']"],
+        "detail_page_name": "Bollywood Article (Detail)",
+    },
+    "photo_story": {
+        "label": "Photo Story",
+        "listing": "/photo-stories",
+        "selectors": ["ol.sub-cat-ol li a.right-img-a", "ol.sub-cat-ol li a",
+                      "a.right-img-a", "a[href*='/photo-stories/']"],
+        "detail_page_name": "Photo Story Detail",
+    },
+    "bt_picks": {
+        "label": "BT Picks",
+        "listing": "/bt-picks/electronics",
+        "selectors": ["a[href*='/bt-picks/electronics/']", "a.newsItem[href*='/bt-picks/']",
+                      "a[href*='/bt-picks/']"],
+        "detail_page_name": "BT Picks Detail",
+    },
+    "intimate_diaries": {
+        "label": "Intimate Diaries",
+        "listing": "/intimate-diaries",
+        "selectors": ["a[href*='/intimate-diaries/']"],
+        "detail_page_name": "Intimate Diaries Detail",
+    },
+    "festival": {
+        "label": "Festival",
+        "listing": "/festivals",
+        "selectors": ["a[href*='/festivals/']"],
+        "detail_page_name": "Festival Detail",
+    },
+    "astro_trends": {
+        "label": "Astro Trends",
+        "listing": "/astro/trends",
+        "selectors": ["a[href*='/astro/trends/']", "a[href*='/astro/']"],
+        "detail_page_name": "Astro Trends Detail",
+    },
+}
+
+
+def _resolve_amp_article(page, home, key):
+    """Article URL saved by the detail test, else the first article on the listing."""
+    cfg = _AMP_PAGES[key]
+    article_url = _shared.get(f"{key}_article_url")
+    if article_url:
+        return article_url
+
+    logger.warning("%s article URL not set — navigating to listing for fallback", cfg["label"])
+    home.goto(cfg["listing"])
+    try:
+        page.wait_for_load_state("networkidle", timeout=10000)
+    except Exception:
+        pass
+    listing_url = f"{home.base_url}{cfg['listing']}".rstrip("/")
+    for sel in cfg["selectors"]:
+        try:
+            href = page.evaluate(
+                """([sel, listing]) => {
+                    const a = [...document.querySelectorAll(sel)].find(a =>
+                        a.href && a.href.includes('bombaytimes.com') &&
+                        a.href !== location.href && a.href.replace(/\\/$/, '') !== listing);
+                    return a ? a.href : null;
+                }""",
+                [sel, listing_url],
+            )
+            if href:
+                return href
+        except Exception as exc:
+            logger.debug("Selector '%s' raised: %s", sel, exc)
+    return None
+
+
+def _amp_validation_flow(page, store, category_val_store, key):
+    """Open the AMP version of an article and check canonical, AMP validity and GA.
+
+    Results go to *store* (the page's AMP section in the report) and to the
+    detail page's row in *category_val_store* (AMP column).
+    """
+    cfg = _AMP_PAGES[key]
+    label = cfg["label"]
+    logger.info("=== START: %s AMP validation ===", label)
+    store["run"] = True
+    home = HomePage(page)
+
+    def _mark_detail_row(**fields):
+        for entry in category_val_store:
+            if entry.get("page_name") == cfg["detail_page_name"]:
+                entry.update(fields)
+                break
+
+    # ── Step 1: Resolve the article URL ───────────────────────────────────────
+    article_url = _resolve_amp_article(page, home, key)
+    if not article_url:
+        logger.error("Could not resolve %s article URL for AMP validation", label)
+        store["overall"] = "FAIL"
+        pytest.fail(f"Could not resolve {label} article URL for AMP validation")
+    store["article_url"] = article_url
+    logger.info("%s article URL: %s", label, article_url)
+
+    # ── Step 2: Resolve AMP URL (amphtml link from the page, else built) ──────
+    amp_url = _shared.get(f"{key}_amp_url") or _build_amp_url(article_url)
+    store["amp_url"] = amp_url
+    logger.info("%s AMP URL: %s", label, amp_url)
+
+    # ── Step 3: Open the AMP page with GA + console listeners ─────────────────
+    ga_calls: list = []
+    amp_console_errors: list = []
+
+    def _on_response(resp):
+        if any(kw in resp.url.lower() for kw in _GA_KEYWORDS):
+            ga_calls.append({"url": resp.url, "status": resp.status})
+
+    def _on_console(msg):
+        # Only console errors count — AMP advisories/warnings are informational
+        if msg.type == "error" and any(kw in msg.text.upper() for kw in ["AMP", "AMPHTML", "VALIDATION"]):
+            amp_console_errors.append({"type": msg.type, "text": msg.text})
+
+    page.on("response", _on_response)
+    page.on("console", _on_console)
+    page_open_ok = False
+    try:
+        logger.info("Navigating to %s AMP page: %s", label, amp_url)
+        page.goto(amp_url, timeout=60000, wait_until="domcontentloaded")
+        try:
+            page.wait_for_load_state("networkidle", timeout=10000)
+        except Exception:
+            pass
+        _wait_for_ga(page, ga_calls, max_ms=3000)   # AMP runtime + analytics initialise
+        page_open_ok = True
+        logger.info("%s AMP page opened: %s", label, page.url)
+    except Exception as exc:
+        logger.error("Failed to open %s AMP page: %s", label, exc)
+        store["overall"] = "FAIL"
+    finally:
+        page.remove_listener("response", _on_response)
+        page.remove_listener("console", _on_console)
+
+    store["page_open"] = page_open_ok
+    if not page_open_ok:
+        logger.info("Navigating back to homepage (cleanup)")
+        _safe_goto_home(page)
+        _mark_detail_row(amp_overall="FAIL")
+        return
+
+    # ── Step A: Canonical must point to the non-AMP article ───────────────────
+    logger.info("--- %s AMP Canonical Validation ---", label)
+    canonical_result, canonical_error = "FAIL", ""
+    try:
+        can_loc = page.locator("link[rel='canonical']")
+        if can_loc.count() > 0:
+            canonical_url = can_loc.first.get_attribute("href") or ""
+            store["canonical_url"] = canonical_url
+            if not canonical_url:
+                canonical_error = "Canonical href attribute is empty"
+            elif "/amp/" in canonical_url:
+                canonical_error = f"Canonical still contains /amp/: {canonical_url}"
+            elif canonical_url.rstrip("/") == article_url.rstrip("/"):
+                canonical_result = "PASS"
+            else:
+                canonical_error = f"Canonical '{canonical_url}' does not match article '{article_url}'"
+        else:
+            canonical_error = f"No link[rel='canonical'] found on {label} AMP page"
+    except Exception as exc:
+        canonical_error = str(exc)
+    if canonical_result == "PASS":
+        logger.info("PASS %s AMP Canonical: %s", label, store.get("canonical_url"))
+    else:
+        logger.warning("FAIL %s AMP Canonical: %s", label, canonical_error)
+    store["canonical_result"] = canonical_result
+    store["canonical_error"] = canonical_error
+
+    # ── Step B: Valid AMP page and no AMP console errors ──────────────────────
+    logger.info("--- %s AMP Validation Error Check ---", label)
+    amp_error_status = "PASS"
+    amp_errors_detail: list = []
+    try:
+        is_amp = page.evaluate(
+            "() => document.documentElement.hasAttribute('amp') || "
+            "document.documentElement.hasAttribute('⚡')"
+        )
+        if not is_amp:
+            amp_error_status = "FAIL"
+            amp_errors_detail.append("Page does not have html[amp] or html[⚡] — not a valid AMP page")
+            logger.warning("FAIL %s AMP: html[amp] attribute missing", label)
+        else:
+            logger.info("PASS: html[amp] confirmed — valid AMP page")
+        if amp_console_errors:
+            amp_error_status = "FAIL"
+            for e in amp_console_errors:
+                amp_errors_detail.append(f"[{e['type'].upper()}] {e['text']}")
+                logger.warning("%s AMP console %s: %s", label, e["type"], e["text"])
+        else:
+            logger.info("PASS: No AMP validation errors in console")
+    except Exception as exc:
+        amp_error_status = "FAIL"
+        amp_errors_detail.append(f"AMP validation check raised: {exc}")
+        logger.error("%s AMP validation check raised: %s", label, exc)
+    store["amp_error_status"] = amp_error_status
+    store["amp_errors"] = amp_errors_detail
+
+    # ── Step C: Google Analytics fired with OK status ─────────────────────────
+    logger.info("--- %s AMP GA Validation ---", label)
+    ga_result, ga_error = "FAIL", ""
+    store["ga_calls"] = ga_calls
+    logger.info("GA calls captured on %s AMP page: %d", label, len(ga_calls))
+    for e in ga_calls:
+        logger.info("  GA [%d] %s", e["status"], e["url"])
+    if not ga_calls:
+        ga_error = f"No GA network calls captured on {label} AMP page"
+    elif any(e["status"] not in (200, 204) for e in ga_calls):
+        ga_error = f"{sum(e['status'] not in (200, 204) for e in ga_calls)} GA call(s) returned error status"
+    else:
+        ga_result = "PASS"
+    if ga_result == "PASS":
+        logger.info("PASS %s AMP GA: %d call(s) fired", label, len(ga_calls))
+    else:
+        logger.warning("FAIL %s AMP GA: %s", label, ga_error)
+    store["ga_result"] = ga_result
+    store["ga_error"] = ga_error
+
+    # ── Overall result ────────────────────────────────────────────────────────
+    overall = "PASS" if canonical_result == amp_error_status == ga_result == "PASS" else "FAIL"
+    store["overall"] = overall
+    logger.info("%s AMP Overall: %s", label, overall)
+    logger.info("  Canonical=%s | AMP Errors=%s | GA=%s", canonical_result, amp_error_status, ga_result)
+    _mark_detail_row(
+        amp_overall=overall,
+        amp_canonical_result=canonical_result,
+        amp_error_status=amp_error_status,
+        amp_ga_result=ga_result,
+    )
+
+    logger.info("Navigating back to homepage (cleanup)")
+    _safe_goto_home(page)
+    logger.info("URL after return: %s", page.url)
+    _assert_on_homepage(page)
+    logger.info("PASS: Returned to homepage")
+    logger.info("=== END: %s AMP validation ===", label)
 
 
 # ── Test cases ────────────────────────────────────────────────────────────────
@@ -297,18 +579,6 @@ def test_home_page_amp_validation(page, home_page_amp_report_store):
             if any(kw in text.upper() for kw in ["AMP", "AMPHTML", "VALIDATION"]):
                 amp_console_errors.append({"type": msg.type, "text": text})
 
-    def _safe_goto_home_hp():
-        try:
-            page.evaluate("() => { try { window.stop(); } catch(e) {} }")
-        except Exception:
-            pass
-        for _wu in ("commit", "domcontentloaded", "load"):
-            try:
-                page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=_wu)
-                return
-            except Exception:
-                continue
-
     page.on("response", _on_response)
     page.on("console", _on_console)
 
@@ -335,7 +605,7 @@ def test_home_page_amp_validation(page, home_page_amp_report_store):
     home_page_amp_report_store["page_open"] = page_open_ok
     if not page_open_ok:
         logger.info("Navigating back to homepage (cleanup after open failure)")
-        _safe_goto_home_hp()
+        _safe_goto_home(page)
         logger.info("=== END: test_home_page_amp_validation ===")
         return
 
@@ -457,7 +727,7 @@ def test_home_page_amp_validation(page, home_page_amp_report_store):
     )
 
     logger.info("Navigating back to homepage (cleanup)")
-    _safe_goto_home_hp()
+    _safe_goto_home(page)
     logger.info("URL after return: %s", page.url)
     _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
@@ -748,7 +1018,7 @@ def test_festival_detail_flow(page, category_val_store):
     Runs AFTER test_intimate_diaries_flow (which validates the Festival listing).
     1. Navigate to Festival listing: /festivals
     2. Click the first available article.
-    3. Validate the detail page: 5 s hold + canonical + GA (recorded via _nav_and_validate).
+    3. Validate the detail page: GA wait + canonical + GA (recorded via _nav_and_validate).
     4. Capture URL + amphtml for test_festival_amp_validation.
     """
     logger.info("=== START: test_festival_detail_flow ===")
@@ -796,7 +1066,7 @@ def test_festival_detail_flow(page, category_val_store):
         logger.error("No Festival article link found via JavaScript extraction")
         pytest.fail("Could not find any Festival article link on the listing page")
 
-    # ── Step 4: Detail page — 5 s hold + canonical + GA ───────────────────────
+    # ── Step 4: Detail page — GA wait + canonical + GA ───────────────────────
     try:
         logger.info("Clicking first Festival article and validating detail page")
         _nav_and_validate(
@@ -826,254 +1096,8 @@ def test_festival_detail_flow(page, category_val_store):
 
 
 def test_festival_amp_validation(page, festival_amp_report_store, category_val_store):
-    """
-    Runs AFTER test_festival_detail_flow.
-    Uses the same Festival article URL; inserts amp/ before the numeric ID to form
-    the AMP URL, then validates:
-      A. Canonical — must match non-AMP Festival article URL (no /amp/).
-      B. AMP validation errors — html[amp] check + console error listener.
-      C. Google Analytics — same GA keyword match used across the suite.
-    Results written to festival_amp_report_store (dedicated HTML section) and
-    injected into the matching category_val_store entry for the AMP column.
-    No existing validations are changed.
-    """
-    logger.info("=== START: test_festival_amp_validation ===")
-
-    festival_amp_report_store["run"] = True
-    home = HomePage(page)
-
-    # ── Step 1: Resolve the Festival article URL ──────────────────────────────
-    article_url = _shared.get("festival_article_url")
-    if not article_url:
-        logger.warning("Festival article URL not set — navigating to listing for fallback")
-        home.goto("/festivals")
-        try:
-            page.wait_for_load_state("load", timeout=15000)
-        except Exception:
-            pass
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        try:
-            href = page.evaluate("""
-                () => {
-                    const links = [...document.querySelectorAll('a[href*="/festivals/"]')]
-                        .filter(a => a.href && !a.href.endsWith('/festivals/') && !a.href.endsWith('/festivals'));
-                    return links.length > 0 ? links[0].href : null;
-                }
-            """)
-            if href and "bombaytimes.com" in href and href != page.url:
-                article_url = href
-        except Exception:
-            pass
-
-    if not article_url:
-        logger.error("Could not resolve Festival article URL for AMP validation")
-        festival_amp_report_store["overall"] = "FAIL"
-        pytest.fail("Could not resolve Festival article URL for AMP validation")
-
-    festival_amp_report_store["article_url"] = article_url
-    logger.info("Festival article URL: %s", article_url)
-
-    # ── Step 2: Resolve AMP URL ───────────────────────────────────────────────
-    def _build_amp_url(url: str) -> str:
-        u = url.rstrip("/")
-        m = re.match(r'^(.*)/(\d{10,})$', u)
-        if m:
-            return f"{m.group(1)}/amp/{m.group(2)}"
-        parts = u.rsplit("/", 1)
-        return f"{parts[0]}/amp/{parts[1]}" if len(parts) == 2 else u
-
-    amp_url = _shared.get("festival_amp_url") or _build_amp_url(article_url)
-    festival_amp_report_store["amp_url"] = amp_url
-    logger.info("Festival AMP URL: %s", amp_url)
-
-    # ── Step 3: Navigate + listeners ─────────────────────────────────────────
-    ga_calls:          list = []
-    amp_console_errors: list = []
-
-    def _on_response(resp):
-        url = resp.url.lower()
-        if any(kw in url for kw in _GA_KEYWORDS):
-            ga_calls.append({"url": resp.url, "status": resp.status})
-
-    def _on_console(msg):
-        if msg.type == "error":
-            text = msg.text
-            if any(kw in text.upper() for kw in ["AMP", "AMPHTML", "VALIDATION"]):
-                amp_console_errors.append({"type": msg.type, "text": text})
-
-    def _safe_goto_home_fest():
-        try:
-            page.evaluate("() => { try { window.stop(); } catch(e) {} }")
-        except Exception:
-            pass
-        for _wu in ("commit", "domcontentloaded", "load"):
-            try:
-                page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=_wu)
-                return
-            except Exception:
-                continue
-
-    page.on("response", _on_response)
-    page.on("console", _on_console)
-
-    page_open_ok = False
-    try:
-        logger.info("Navigating to Festival AMP page: %s", amp_url)
-        page.goto(amp_url, timeout=60000, wait_until="domcontentloaded")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        page.wait_for_timeout(3000)
-        page_open_ok = True
-        logger.info("Festival AMP page opened: %s", page.url)
-    except Exception as exc:
-        logger.error("Failed to open Festival AMP page: %s", exc)
-        festival_amp_report_store["page_open"] = False
-        festival_amp_report_store["overall"]   = "FAIL"
-    finally:
-        page.remove_listener("response", _on_response)
-        page.remove_listener("console", _on_console)
-
-    festival_amp_report_store["page_open"] = page_open_ok
-    if not page_open_ok:
-        logger.info("Navigating back to homepage (cleanup)")
-        _safe_goto_home_fest()
-        for entry in category_val_store:
-            if entry.get("page_name") == "Festival Detail":
-                entry["amp_overall"] = "FAIL"
-                break
-        return
-
-    # ── Step A: AMP Canonical Validation ─────────────────────────────────────
-    logger.info("--- Festival AMP Canonical Validation ---")
-    canonical_result = "FAIL"
-    canonical_url    = ""
-    canonical_error  = ""
-    try:
-        can_loc = page.locator("link[rel='canonical']")
-        if can_loc.count() > 0:
-            canonical_url = can_loc.first.get_attribute("href") or ""
-            festival_amp_report_store["canonical_url"] = canonical_url
-            if not canonical_url:
-                canonical_error = "Canonical href attribute is empty"
-                logger.warning("FAIL Festival AMP Canonical: href empty")
-            elif "/amp/" in canonical_url:
-                canonical_error = f"Canonical still contains /amp/: {canonical_url}"
-                logger.warning("FAIL Festival AMP Canonical: contains /amp/ — %s", canonical_url)
-            elif canonical_url.rstrip("/") == article_url.rstrip("/"):
-                canonical_result = "PASS"
-                logger.info("PASS Festival AMP Canonical: %s", canonical_url)
-            else:
-                canonical_error = (
-                    f"Canonical '{canonical_url}' does not match article '{article_url}'"
-                )
-                logger.warning("FAIL Festival AMP Canonical: mismatch — %s", canonical_error)
-        else:
-            canonical_error = "No link[rel='canonical'] found on Festival AMP page"
-            logger.warning("FAIL Festival AMP Canonical: %s", canonical_error)
-    except Exception as exc:
-        canonical_error = str(exc)
-        logger.error("Festival AMP Canonical check raised: %s", exc)
-
-    festival_amp_report_store["canonical_result"] = canonical_result
-    festival_amp_report_store["canonical_error"]  = canonical_error
-
-    # ── Step B: AMP Validation Error Check ───────────────────────────────────
-    logger.info("--- Festival AMP Validation Error Check ---")
-    amp_error_status  = "PASS"
-    amp_errors_detail: list = []
-    try:
-        is_amp = page.evaluate("""
-            () => {
-                const html = document.documentElement;
-                return html.hasAttribute('amp') || html.hasAttribute('⚡');
-            }
-        """)
-        if not is_amp:
-            amp_error_status = "FAIL"
-            amp_errors_detail.append(
-                "Page does not have html[amp] or html[⚡] — not a valid AMP page"
-            )
-            logger.warning("FAIL Festival AMP: html[amp] attribute missing")
-        else:
-            logger.info("PASS: html[amp] confirmed — valid AMP page")
-
-        if amp_console_errors:
-            amp_error_status = "FAIL"
-            for e in amp_console_errors:
-                msg = f"[{e['type'].upper()}] {e['text']}"
-                amp_errors_detail.append(msg)
-                logger.warning("Festival AMP console %s: %s", e["type"], e["text"])
-        else:
-            logger.info("PASS: No AMP validation errors in console")
-    except Exception as exc:
-        amp_error_status = "FAIL"
-        amp_errors_detail.append(f"AMP validation check raised: {exc}")
-        logger.error("Festival AMP validation check raised: %s", exc)
-
-    festival_amp_report_store["amp_error_status"] = amp_error_status
-    festival_amp_report_store["amp_errors"]       = amp_errors_detail
-    logger.info(
-        "%s Festival AMP Validation: %d issue(s)",
-        "PASS" if amp_error_status == "PASS" else "FAIL",
-        len(amp_errors_detail),
-    )
-
-    # ── Step C: Google Analytics Validation ───────────────────────────────────
-    logger.info("--- Festival AMP GA Validation ---")
-    ga_result = "FAIL"
-    ga_error  = ""
-    festival_amp_report_store["ga_calls"] = ga_calls
-    logger.info("GA calls captured on Festival AMP page: %d", len(ga_calls))
-    for e in ga_calls:
-        logger.info("  GA [%d] %s", e["status"], e["url"])
-    if ga_calls:
-        bad = [e for e in ga_calls if e["status"] not in (200, 204)]
-        if bad:
-            ga_error = f"{len(bad)} GA call(s) returned error status"
-            logger.warning("FAIL Festival AMP GA: %s", ga_error)
-        else:
-            ga_result = "PASS"
-            logger.info("PASS Festival AMP GA: %d call(s) fired", len(ga_calls))
-    else:
-        ga_error = "No GA network calls captured on Festival AMP page"
-        logger.warning("FAIL Festival AMP GA: %s", ga_error)
-
-    festival_amp_report_store["ga_result"] = ga_result
-    festival_amp_report_store["ga_error"]  = ga_error
-
-    # ── Overall result ────────────────────────────────────────────────────────
-    overall = "PASS" if all([
-        canonical_result == "PASS",
-        amp_error_status == "PASS",
-        ga_result        == "PASS",
-    ]) else "FAIL"
-    festival_amp_report_store["overall"] = overall
-    logger.info("Festival AMP Overall: %s", overall)
-    logger.info(
-        "  Canonical=%s | AMP Errors=%s | GA=%s",
-        canonical_result, amp_error_status, ga_result,
-    )
-
-    # Inject AMP result into the matching category_val_store entry
-    for entry in category_val_store:
-        if entry.get("page_name") == "Festival Detail":
-            entry["amp_overall"]          = overall
-            entry["amp_canonical_result"] = canonical_result
-            entry["amp_error_status"]     = amp_error_status
-            entry["amp_ga_result"]        = ga_result
-            break
-
-    logger.info("Navigating back to homepage (cleanup)")
-    _safe_goto_home_fest()
-    logger.info("URL after return: %s", page.url)
-    _assert_on_homepage(page)
-    logger.info("PASS: Returned to homepage")
-    logger.info("=== END: test_festival_amp_validation ===")
+    """AMP version of the article opened by test_festival_detail_flow: canonical, AMP validity, GA."""
+    _amp_validation_flow(page, festival_amp_report_store, category_val_store, "festival")
 
 
 def test_bollywood_article_detail_flow(page, category_val_store):
@@ -1081,7 +1105,7 @@ def test_bollywood_article_detail_flow(page, category_val_store):
     Runs AFTER all category/subcategory pages.
     1. Navigate directly to Bollywood listing.
     2. Click the FIRST available article.
-    3. Validate the detail page: 5 s hold + canonical + GA (recorded via _nav_and_validate).
+    3. Validate the detail page: GA wait + canonical + GA (recorded via _nav_and_validate).
     4. Also check Trending, Related, and amphtml presence.
     """
     logger.info("=== START: test_bollywood_article_detail_flow ===")
@@ -1134,7 +1158,7 @@ def test_bollywood_article_detail_flow(page, category_val_store):
         pytest.fail("Could not find any article to click on Bollywood listing page")
 
     try:
-        logger.info("Navigating to Bollywood article detail (5 s hold + canonical + GA validation)")
+        logger.info("Navigating to Bollywood article detail (GA wait + canonical + GA validation)")
         _nav_and_validate(
             page, "Bollywood Article (Detail)",
             _click_bollywood_article,
@@ -1344,18 +1368,6 @@ def test_author_page_validation(page, author_page_report_store):
         if any(kw in u for kw in _GA_KEYWORDS):
             ga_calls.append({"url": resp.url, "status": resp.status})
 
-    def _safe_goto_home_au():
-        try:
-            page.evaluate("() => { try { window.stop(); } catch(e) {} }")
-        except Exception:
-            pass
-        for _wu in ("commit", "domcontentloaded", "load"):
-            try:
-                page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=_wu)
-                return
-            except Exception:
-                continue
-
     page.on("response", _on_response_au)
 
     author_page_open = False
@@ -1381,7 +1393,7 @@ def test_author_page_validation(page, author_page_report_store):
     author_page_report_store["page_open"]  = author_page_open
 
     if not author_page_open:
-        _safe_goto_home_au()
+        _safe_goto_home(page)
         logger.info("=== END: test_author_page_validation ===")
         return
 
@@ -1448,7 +1460,7 @@ def test_author_page_validation(page, author_page_report_store):
     )
 
     logger.info("Navigating back to homepage (cleanup)")
-    _safe_goto_home_au()
+    _safe_goto_home(page)
     logger.info("URL after return: %s", page.url)
     _assert_on_homepage(page)
     logger.info("PASS: Returned to homepage")
@@ -1456,254 +1468,8 @@ def test_author_page_validation(page, author_page_report_store):
 
 
 def test_amp_page_validation(page, amp_report_store, category_val_store):
-    """
-    Runs AFTER test_bollywood_article_detail_flow.
-    Uses the same article URL; inserts amp/ before the numeric ID to form the
-    AMP URL, then validates:
-      A. Canonical — must point to the non-AMP article URL (no /amp/).
-      B. AMP validation errors — captured via console listener + html[amp] check.
-      C. Google Analytics — same GA keyword match used across the suite.
-    All results written to amp_report_store for the dedicated HTML report section.
-    No existing validations are changed.
-    """
-    logger.info("=== START: test_amp_page_validation ===")
-
-    amp_report_store["run"] = True
-    home = HomePage(page)
-
-    # ── Step 1: Resolve the article URL (from shared state) ───────────────────
-    article_url = _shared.get("bollywood_article_url")
-    if not article_url:
-        logger.warning("Bollywood article URL not set — navigating to listing for fallback")
-        home.goto("/entertainment/bollywood")
-        try:
-            page.wait_for_load_state("load", timeout=15000)
-        except Exception:
-            pass
-        _js_selectors_fallback = [
-            "ol.sub-cat-ol li a.right-img-a",
-            "ol.sub-cat-ol li a",
-            "a.right-img-a",
-            "a[href*='/entertainment/bollywood/']",
-        ]
-        for sel in _js_selectors_fallback:
-            try:
-                safe = sel.replace("'", "\\'")
-                href = page.evaluate(f"() => {{ const el = document.querySelector('{safe}'); return el ? el.href : null; }}")
-                if href and "bombaytimes.com" in href:
-                    article_url = href
-                    break
-            except Exception:
-                continue
-    if not article_url:
-        logger.error("Could not resolve article URL for AMP validation")
-        amp_report_store["overall"] = "FAIL"
-        pytest.fail("Could not resolve Bollywood article URL for AMP page validation")
-
-    amp_report_store["article_url"] = article_url
-    logger.info("Article URL: %s", article_url)
-
-    # ── Step 2: Resolve AMP URL ───────────────────────────────────────────────
-    # Priority: use the amphtml href captured directly from the article page.
-    # Fallback: construct it by inserting amp/ before the trailing numeric ID.
-    def _build_amp_url(url: str) -> str:
-        u = url.rstrip("/")
-        m = re.match(r'^(.*)/(\d{10,})$', u)   # numeric ID is typically 13 digits
-        if m:
-            return f"{m.group(1)}/amp/{m.group(2)}"
-        parts = u.rsplit("/", 1)
-        return f"{parts[0]}/amp/{parts[1]}" if len(parts) == 2 else u
-
-    amp_url = _shared.get("bollywood_amp_url") or _build_amp_url(article_url)
-    amp_report_store["amp_url"] = amp_url
-    logger.info("AMP URL:     %s", amp_url)
-
-    # ── Step 3: Navigate to AMP page — listen for GA + console in parallel ────
-    ga_calls: list = []
-    amp_console_errors: list = []
-
-    def _on_response(resp):
-        url = resp.url.lower()
-        if any(kw in url for kw in _GA_KEYWORDS):
-            ga_calls.append({"url": resp.url, "status": resp.status})
-
-    def _on_console(msg):
-        # Only capture console errors (not warnings) — AMP advisories are
-        # informational and do not indicate a broken AMP page.
-        if msg.type == "error":
-            text = msg.text
-            if any(kw in text.upper() for kw in ["AMP", "AMPHTML", "VALIDATION"]):
-                amp_console_errors.append({"type": msg.type, "text": text})
-
-    page.on("response", _on_response)
-    page.on("console", _on_console)
-
-    def _safe_goto_home():
-        """Navigate to homepage robustly even if the current page is stuck."""
-        try:
-            # Stop any in-progress navigation before redirecting
-            page.evaluate("() => { try { window.stop(); } catch(e) {} }")
-        except Exception:
-            pass
-        for _wu in ("commit", "domcontentloaded", "load"):
-            try:
-                page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=_wu)
-                return
-            except Exception:
-                continue
-
-    page_open_ok = False
-    try:
-        logger.info("Navigating to AMP page: %s", amp_url)
-        # AMP pages can be slow — use domcontentloaded (faster than load) with 60 s
-        page.goto(amp_url, timeout=60000, wait_until="domcontentloaded")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        page.wait_for_timeout(3000)   # allow AMP runtime + analytics to initialise
-        page_open_ok = True
-        logger.info("AMP page opened: %s", page.url)
-    except Exception as exc:
-        logger.error("Failed to open AMP page: %s", exc)
-        amp_report_store["page_open"] = False
-        amp_report_store["overall"] = "FAIL"
-    finally:
-        page.remove_listener("response", _on_response)
-        page.remove_listener("console", _on_console)
-
-    amp_report_store["page_open"] = page_open_ok
-    if not page_open_ok:
-        logger.info("Navigating back to homepage (cleanup)")
-        _safe_goto_home()
-        return
-
-    # ── Step A: AMP Canonical Validation ─────────────────────────────────────
-    logger.info("--- AMP Canonical Validation ---")
-    canonical_result = "FAIL"
-    canonical_url   = ""
-    canonical_error = ""
-    try:
-        can_loc = page.locator("link[rel='canonical']")
-        if can_loc.count() > 0:
-            canonical_url = can_loc.first.get_attribute("href") or ""
-            amp_report_store["canonical_url"] = canonical_url
-            if not canonical_url:
-                canonical_error = "Canonical href attribute is empty"
-                logger.warning("FAIL AMP Canonical: href is empty")
-            elif "/amp/" in canonical_url:
-                canonical_error = f"Canonical still contains /amp/: {canonical_url}"
-                logger.warning("FAIL AMP Canonical: URL contains /amp/ — %s", canonical_url)
-            elif canonical_url.rstrip("/") == article_url.rstrip("/"):
-                canonical_result = "PASS"
-                logger.info("PASS AMP Canonical: %s", canonical_url)
-            else:
-                canonical_error = (
-                    f"Canonical '{canonical_url}' does not match article '{article_url}'"
-                )
-                logger.warning("FAIL AMP Canonical: mismatch — %s", canonical_error)
-        else:
-            canonical_error = "No link[rel='canonical'] found on AMP page"
-            logger.warning("FAIL AMP Canonical: %s", canonical_error)
-    except Exception as exc:
-        canonical_error = str(exc)
-        logger.error("AMP Canonical check raised: %s", exc)
-
-    amp_report_store["canonical_result"] = canonical_result
-    amp_report_store["canonical_error"]  = canonical_error
-
-    # ── Step B: AMP Validation Error Check ───────────────────────────────────
-    logger.info("--- AMP Validation Error Check ---")
-    amp_error_status = "PASS"
-    amp_errors_detail: list = []
-    try:
-        # Confirm this is actually an AMP page (html must have amp or ⚡ attribute)
-        is_amp = page.evaluate("""
-            () => {
-                const html = document.documentElement;
-                return html.hasAttribute('amp') || html.hasAttribute('⚡');
-            }
-        """)
-        if not is_amp:
-            amp_error_status = "FAIL"
-            amp_errors_detail.append("Page does not have html[amp] or html[⚡] attribute — not a valid AMP page")
-            logger.warning("FAIL AMP Validation: html[amp] attribute missing")
-        else:
-            logger.info("PASS: html[amp] attribute confirmed — valid AMP page")
-
-        # Report any AMP console errors captured during navigation
-        if amp_console_errors:
-            amp_error_status = "FAIL"
-            for e in amp_console_errors:
-                msg = f"[{e['type'].upper()}] {e['text']}"
-                amp_errors_detail.append(msg)
-                logger.warning("AMP console %s: %s", e["type"], e["text"])
-        else:
-            logger.info("PASS: No AMP validation errors in console")
-
-    except Exception as exc:
-        amp_error_status = "FAIL"
-        amp_errors_detail.append(f"AMP validation check raised: {exc}")
-        logger.error("AMP validation check raised: %s", exc)
-
-    amp_report_store["amp_error_status"]  = amp_error_status
-    amp_report_store["amp_errors"]        = amp_errors_detail
-    if amp_error_status == "PASS":
-        logger.info("PASS AMP Validation: no errors detected")
-    else:
-        logger.warning("FAIL AMP Validation: %d issue(s) found", len(amp_errors_detail))
-
-    # ── Step C: Google Analytics Validation ───────────────────────────────────
-    logger.info("--- AMP GA Validation ---")
-    ga_result = "FAIL"
-    ga_error  = ""
-    amp_report_store["ga_calls"] = ga_calls
-    logger.info("GA calls captured on AMP page: %d", len(ga_calls))
-    for e in ga_calls:
-        logger.info("  GA [%d] %s", e["status"], e["url"])
-    if ga_calls:
-        bad = [e for e in ga_calls if e["status"] not in (200, 204)]
-        if bad:
-            ga_error = f"{len(bad)} GA call(s) returned error status"
-            logger.warning("FAIL AMP GA: %s", ga_error)
-        else:
-            ga_result = "PASS"
-            logger.info("PASS AMP GA: %d call(s) fired, all successful", len(ga_calls))
-    else:
-        ga_error = "No GA network calls captured on AMP page"
-        logger.warning("FAIL AMP GA: %s", ga_error)
-
-    amp_report_store["ga_result"] = ga_result
-    amp_report_store["ga_error"]  = ga_error
-
-    # ── Overall result ────────────────────────────────────────────────────────
-    overall = "PASS" if all([
-        canonical_result == "PASS",
-        amp_error_status == "PASS",
-        ga_result == "PASS",
-    ]) else "FAIL"
-    amp_report_store["overall"] = overall
-    logger.info("AMP Page Validation Overall: %s", overall)
-    logger.info(
-        "  Canonical=%s | AMP Errors=%s | GA=%s",
-        canonical_result, amp_error_status, ga_result,
-    )
-
-    # Inject AMP result into the matching category_val_store entry
-    for entry in category_val_store:
-        if entry.get("page_name") == "Bollywood Article (Detail)":
-            entry["amp_overall"]          = overall
-            entry["amp_canonical_result"] = canonical_result
-            entry["amp_error_status"]     = amp_error_status
-            entry["amp_ga_result"]        = ga_result
-            break
-
-    logger.info("Navigating back to homepage (cleanup)")
-    _safe_goto_home()
-    logger.info("URL after return: %s", page.url)
-    _assert_on_homepage(page)
-    logger.info("PASS: Returned to homepage")
-    logger.info("=== END: test_amp_page_validation ===")
+    """AMP version of the article opened by test_bollywood_article_detail_flow: canonical, AMP validity, GA."""
+    _amp_validation_flow(page, amp_report_store, category_val_store, "bollywood")
 
 
 # Number of next articles the infinite-scroll test scrolls through, then stops
@@ -1792,9 +1558,9 @@ def test_article_infinite_scroll(page):
 
 def test_photo_story_detail_flow(page, category_val_store):
     """
-    1. Navigate directly to Photo Stories listing → 5 s hold + canonical + GA.
+    1. Navigate directly to Photo Stories listing → GA wait + canonical + GA.
     2. Click the FIRST available photo story card.
-    3. Validate the detail page: 5 s hold + canonical + GA (recorded via _nav_and_validate).
+    3. Validate the detail page: GA wait + canonical + GA (recorded via _nav_and_validate).
     """
     logger.info("=== START: test_photo_story_detail_flow ===")
     home = HomePage(page)
@@ -1802,7 +1568,7 @@ def test_photo_story_detail_flow(page, category_val_store):
     logger.info("Homepage: %s", page.url)
 
     # ── Step 1: Photo Stories listing page ───────────────────────────────────
-    logger.info("Navigating to Photo Stories listing (5 s hold + canonical + GA validation)")
+    logger.info("Navigating to Photo Stories listing (GA wait + canonical + GA validation)")
     _nav_and_validate(
         page,
         "Photo Stories Listing",
@@ -1855,7 +1621,7 @@ def test_photo_story_detail_flow(page, category_val_store):
         logger.error("No photo story selector matched on listing page")
         pytest.fail("Could not find any photo story card to click on the listing page")
 
-    # ── Step 4: Photo Story detail page → 5 s hold + canonical + GA ──────────
+    # ── Step 4: Photo Story detail page → GA wait + canonical + GA ──────────
     try:
         logger.info("Clicking first photo story and validating detail page")
         _nav_and_validate(
@@ -1885,257 +1651,8 @@ def test_photo_story_detail_flow(page, category_val_store):
 
 
 def test_photo_story_amp_validation(page, photo_amp_report_store, category_val_store):
-    """
-    Runs AFTER test_photo_story_detail_flow.
-    Uses the same photo story URL; inserts amp/ before the numeric ID to form
-    the AMP URL, then validates:
-      A. Canonical — must match non-AMP photo story URL (no /amp/).
-      B. AMP validation errors — html[amp] check + console listener.
-      C. Google Analytics — same GA keyword match used across the suite.
-    Results written to photo_amp_report_store (dedicated HTML section) and also
-    injected into the matching category_val_store entry for the AMP column.
-    No existing validations are changed.
-    """
-    logger.info("=== START: test_photo_story_amp_validation ===")
-
-    photo_amp_report_store["run"] = True
-    home = HomePage(page)
-
-    # ── Step 1: Resolve the photo story article URL ───────────────────────────
-    article_url = _shared.get("photo_story_article_url")
-    if not article_url:
-        logger.warning("Photo Story URL not set — navigating to listing for fallback")
-        home.goto("/photo-stories")
-        try:
-            page.wait_for_load_state("load", timeout=15000)
-        except Exception:
-            pass
-        for sel in ["ol.sub-cat-ol li a.right-img-a", "ol.sub-cat-ol li a",
-                    "a.right-img-a", "a[href*='/photo-stories/']"]:
-            try:
-                safe = sel.replace("'", "\\'")
-                href = page.evaluate(
-                    f"() => {{ const el = document.querySelector('{safe}'); "
-                    f"return el ? el.href : null; }}"
-                )
-                if href and "bombaytimes.com" in href:
-                    article_url = href
-                    break
-            except Exception:
-                continue
-
-    if not article_url:
-        logger.error("Could not resolve Photo Story URL for AMP validation")
-        photo_amp_report_store["overall"] = "FAIL"
-        pytest.fail("Could not resolve Photo Story article URL for AMP validation")
-
-    photo_amp_report_store["article_url"] = article_url
-    logger.info("Photo Story URL: %s", article_url)
-
-    # ── Step 2: Resolve AMP URL ───────────────────────────────────────────────
-    # Priority: amphtml href captured directly from the photo story page.
-    # Fallback: insert amp/ before trailing numeric ID.
-    def _build_amp_url(url: str) -> str:
-        u = url.rstrip("/")
-        m = re.match(r'^(.*)/(\d{10,})$', u)
-        if m:
-            return f"{m.group(1)}/amp/{m.group(2)}"
-        parts = u.rsplit("/", 1)
-        return f"{parts[0]}/amp/{parts[1]}" if len(parts) == 2 else u
-
-    amp_url = _shared.get("photo_story_amp_url") or _build_amp_url(article_url)
-    photo_amp_report_store["amp_url"] = amp_url
-    logger.info("Photo Story AMP URL: %s", amp_url)
-
-    # ── Step 3: Navigate + listeners ─────────────────────────────────────────
-    ga_calls:          list = []
-    amp_console_errors: list = []
-
-    def _on_response(resp):
-        url = resp.url.lower()
-        if any(kw in url for kw in _GA_KEYWORDS):
-            ga_calls.append({"url": resp.url, "status": resp.status})
-
-    def _on_console(msg):
-        # Only capture console errors (not warnings) — AMP advisories/warnings
-        # are informational and do not indicate a broken AMP page.
-        if msg.type == "error":
-            text = msg.text
-            if any(kw in text.upper() for kw in ["AMP", "AMPHTML", "VALIDATION"]):
-                amp_console_errors.append({"type": msg.type, "text": text})
-
-    def _safe_goto_home_ps():
-        """Navigate home robustly even if the AMP page is still loading."""
-        try:
-            page.evaluate("() => { try { window.stop(); } catch(e) {} }")
-        except Exception:
-            pass
-        for _wu in ("commit", "domcontentloaded", "load"):
-            try:
-                page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=_wu)
-                return
-            except Exception:
-                continue
-
-    page.on("response", _on_response)
-    page.on("console", _on_console)
-
-    page_open_ok = False
-    try:
-        logger.info("Navigating to Photo Story AMP page: %s", amp_url)
-        page.goto(amp_url, timeout=60000, wait_until="domcontentloaded")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        page.wait_for_timeout(3000)
-        page_open_ok = True
-        logger.info("Photo Story AMP page opened: %s", page.url)
-    except Exception as exc:
-        logger.error("Failed to open Photo Story AMP page: %s", exc)
-        photo_amp_report_store["page_open"] = False
-        photo_amp_report_store["overall"]   = "FAIL"
-    finally:
-        page.remove_listener("response", _on_response)
-        page.remove_listener("console", _on_console)
-
-    photo_amp_report_store["page_open"] = page_open_ok
-    if not page_open_ok:
-        logger.info("Navigating back to homepage (cleanup)")
-        _safe_goto_home_ps()
-        # Inject FAIL into category_val_store entry so the AMP column shows FAIL
-        for entry in category_val_store:
-            if entry.get("page_name") == "Photo Story Detail":
-                entry["amp_overall"] = "FAIL"
-                break
-        return
-
-    # ── Step A: AMP Canonical Validation ─────────────────────────────────────
-    logger.info("--- Photo Story AMP Canonical Validation ---")
-    canonical_result = "FAIL"
-    canonical_url    = ""
-    canonical_error  = ""
-    try:
-        can_loc = page.locator("link[rel='canonical']")
-        if can_loc.count() > 0:
-            canonical_url = can_loc.first.get_attribute("href") or ""
-            photo_amp_report_store["canonical_url"] = canonical_url
-            if not canonical_url:
-                canonical_error = "Canonical href attribute is empty"
-                logger.warning("FAIL Photo Story AMP Canonical: href empty")
-            elif "/amp/" in canonical_url:
-                canonical_error = f"Canonical still contains /amp/: {canonical_url}"
-                logger.warning("FAIL Photo Story AMP Canonical: contains /amp/ — %s", canonical_url)
-            elif canonical_url.rstrip("/") == article_url.rstrip("/"):
-                canonical_result = "PASS"
-                logger.info("PASS Photo Story AMP Canonical: %s", canonical_url)
-            else:
-                canonical_error = (
-                    f"Canonical '{canonical_url}' does not match article '{article_url}'"
-                )
-                logger.warning("FAIL Photo Story AMP Canonical: mismatch — %s", canonical_error)
-        else:
-            canonical_error = "No link[rel='canonical'] found on Photo Story AMP page"
-            logger.warning("FAIL Photo Story AMP Canonical: %s", canonical_error)
-    except Exception as exc:
-        canonical_error = str(exc)
-        logger.error("Photo Story AMP Canonical check raised: %s", exc)
-
-    photo_amp_report_store["canonical_result"] = canonical_result
-    photo_amp_report_store["canonical_error"]  = canonical_error
-
-    # ── Step B: AMP Validation Error Check ───────────────────────────────────
-    logger.info("--- Photo Story AMP Validation Error Check ---")
-    amp_error_status  = "PASS"
-    amp_errors_detail: list = []
-    try:
-        is_amp = page.evaluate("""
-            () => {
-                const html = document.documentElement;
-                return html.hasAttribute('amp') || html.hasAttribute('⚡');
-            }
-        """)
-        if not is_amp:
-            amp_error_status = "FAIL"
-            amp_errors_detail.append(
-                "Page does not have html[amp] or html[⚡] — not a valid AMP page"
-            )
-            logger.warning("FAIL Photo Story AMP: html[amp] attribute missing")
-        else:
-            logger.info("PASS: html[amp] confirmed — valid AMP page")
-
-        if amp_console_errors:
-            amp_error_status = "FAIL"
-            for e in amp_console_errors:
-                msg = f"[{e['type'].upper()}] {e['text']}"
-                amp_errors_detail.append(msg)
-                logger.warning("Photo Story AMP console %s: %s", e["type"], e["text"])
-        else:
-            logger.info("PASS: No AMP validation errors in console")
-    except Exception as exc:
-        amp_error_status = "FAIL"
-        amp_errors_detail.append(f"AMP validation check raised: {exc}")
-        logger.error("Photo Story AMP validation check raised: %s", exc)
-
-    photo_amp_report_store["amp_error_status"] = amp_error_status
-    photo_amp_report_store["amp_errors"]       = amp_errors_detail
-    logger.info(
-        "%s Photo Story AMP Validation: %d issue(s)",
-        "PASS" if amp_error_status == "PASS" else "FAIL",
-        len(amp_errors_detail),
-    )
-
-    # ── Step C: Google Analytics Validation ───────────────────────────────────
-    logger.info("--- Photo Story AMP GA Validation ---")
-    ga_result = "FAIL"
-    ga_error  = ""
-    photo_amp_report_store["ga_calls"] = ga_calls
-    logger.info("GA calls captured on Photo Story AMP page: %d", len(ga_calls))
-    for e in ga_calls:
-        logger.info("  GA [%d] %s", e["status"], e["url"])
-    if ga_calls:
-        bad = [e for e in ga_calls if e["status"] not in (200, 204)]
-        if bad:
-            ga_error = f"{len(bad)} GA call(s) returned error status"
-            logger.warning("FAIL Photo Story AMP GA: %s", ga_error)
-        else:
-            ga_result = "PASS"
-            logger.info("PASS Photo Story AMP GA: %d call(s) fired", len(ga_calls))
-    else:
-        ga_error = "No GA network calls captured on Photo Story AMP page"
-        logger.warning("FAIL Photo Story AMP GA: %s", ga_error)
-
-    photo_amp_report_store["ga_result"] = ga_result
-    photo_amp_report_store["ga_error"]  = ga_error
-
-    # ── Overall result ────────────────────────────────────────────────────────
-    overall = "PASS" if all([
-        canonical_result == "PASS",
-        amp_error_status == "PASS",
-        ga_result        == "PASS",
-    ]) else "FAIL"
-    photo_amp_report_store["overall"] = overall
-    logger.info("Photo Story AMP Overall: %s", overall)
-    logger.info(
-        "  Canonical=%s | AMP Errors=%s | GA=%s",
-        canonical_result, amp_error_status, ga_result,
-    )
-
-    # ── Inject AMP result into the matching category_val_store entry ──────────
-    for entry in category_val_store:
-        if entry.get("page_name") == "Photo Story Detail":
-            entry["amp_overall"]           = overall
-            entry["amp_canonical_result"]  = canonical_result
-            entry["amp_error_status"]      = amp_error_status
-            entry["amp_ga_result"]         = ga_result
-            break
-
-    logger.info("Navigating back to homepage (cleanup)")
-    _safe_goto_home_ps()
-    logger.info("URL after return: %s", page.url)
-    _assert_on_homepage(page)
-    logger.info("PASS: Returned to homepage")
-    logger.info("=== END: test_photo_story_amp_validation ===")
+    """AMP version of the article opened by test_photo_story_detail_flow: canonical, AMP validity, GA."""
+    _amp_validation_flow(page, photo_amp_report_store, category_val_store, "photo_story")
 
 
 def test_visual_story_detail_flow(page, category_val_store):
@@ -2143,7 +1660,7 @@ def test_visual_story_detail_flow(page, category_val_store):
     Runs AFTER Photo Stories Detail.
     1. Navigate directly to Visual Stories listing: /visual-stories
     2. Click the FIRST visual story card.
-    3. Validate the detail page: 5 s hold + canonical + GA (recorded via _nav_and_validate).
+    3. Validate the detail page: GA wait + canonical + GA (recorded via _nav_and_validate).
        Canonical URL MUST exactly match current page URL → FAIL if mismatch.
     """
     logger.info("=== START: test_visual_story_detail_flow ===")
@@ -2213,7 +1730,7 @@ def test_visual_story_detail_flow(page, category_val_store):
         logger.error("No visual story link found on listing page")
         pytest.fail("Could not find any visual story link on the listing page")
 
-    # ── Step 4: Detail page — 5 s hold + canonical + GA ───────────────────────
+    # ── Step 4: Detail page — GA wait + canonical + GA ───────────────────────
     try:
         logger.info("Clicking first visual story and validating detail page")
         _nav_and_validate(
@@ -2241,7 +1758,7 @@ def test_latest_video_detail_flow(page, category_val_store):
     Runs AFTER Visual Story Detail.
     1. Navigate directly to Latest Videos listing: /latest-videos
     2. Click the FIRST video card.
-    3. Validate the detail page: 5 s hold + canonical + GA (recorded via _nav_and_validate).
+    3. Validate the detail page: GA wait + canonical + GA (recorded via _nav_and_validate).
        Canonical URL MUST exactly match current page URL → FAIL if mismatch.
     """
     logger.info("=== START: test_latest_video_detail_flow ===")
@@ -2307,7 +1824,7 @@ def test_latest_video_detail_flow(page, category_val_store):
         logger.error("No video link found on listing page via JavaScript extraction")
         pytest.fail("Could not find any video link on the /latest-videos listing page")
 
-    # ── Step 4: Detail page — 5 s hold + canonical + GA ───────────────────────
+    # ── Step 4: Detail page — GA wait + canonical + GA ───────────────────────
     try:
         logger.info("Clicking first video and validating detail page")
         _nav_and_validate(
@@ -2335,7 +1852,7 @@ def test_bt_picks_detail_flow(page, category_val_store):
     Runs AFTER Latest Video Detail.
     1. Navigate to BT Picks Electronics listing: /bt-picks/electronics
     2. Scroll to 'Top Pick From The Editors This Week' section and click first article.
-    3. Validate the detail page: 5 s hold + canonical + GA (recorded via _nav_and_validate).
+    3. Validate the detail page: GA wait + canonical + GA (recorded via _nav_and_validate).
        Canonical URL MUST exactly match current page URL.
     """
     logger.info("=== START: test_bt_picks_detail_flow ===")
@@ -2415,7 +1932,7 @@ def test_bt_picks_detail_flow(page, category_val_store):
         logger.error("No BT Picks article link found via JavaScript extraction")
         pytest.fail("Could not find any BT Picks article link on the /bt-picks/electronics listing page")
 
-    # ── Step 4: Detail page — 5 s hold + canonical + GA ───────────────────────
+    # ── Step 4: Detail page — GA wait + canonical + GA ───────────────────────
     try:
         logger.info("Clicking first BT Picks article and validating detail page")
         _nav_and_validate(
@@ -2445,256 +1962,8 @@ def test_bt_picks_detail_flow(page, category_val_store):
 
 
 def test_bt_picks_amp_validation(page, bt_picks_amp_report_store, category_val_store):
-    """
-    Runs AFTER test_bt_picks_detail_flow.
-    Uses the same BT Picks article URL; inserts amp/ before the numeric ID to form
-    the AMP URL, then validates:
-      A. Canonical — must match non-AMP BT Picks article URL (no /amp/).
-      B. AMP validation errors — html[amp] check + console error listener.
-      C. Google Analytics — same GA keyword match used across the suite.
-    Results written to bt_picks_amp_report_store (dedicated HTML section) and
-    injected into the matching category_val_store entry for the AMP column.
-    No existing validations are changed.
-    """
-    logger.info("=== START: test_bt_picks_amp_validation ===")
-
-    bt_picks_amp_report_store["run"] = True
-    home = HomePage(page)
-
-    # ── Step 1: Resolve the BT Picks article URL ──────────────────────────────
-    article_url = _shared.get("bt_picks_article_url")
-    if not article_url:
-        logger.warning("BT Picks article URL not set — navigating to listing for fallback")
-        home.goto("/bt-picks/electronics")
-        try:
-            page.wait_for_load_state("load", timeout=15000)
-        except Exception:
-            pass
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        for sel in ["a[href*='/bt-picks/electronics/']", "a.newsItem[href*='/bt-picks/']",
-                    "a[href*='/bt-picks/']"]:
-            try:
-                safe = sel.replace("'", "\\'")
-                href = page.evaluate(
-                    f"() => {{ const el = document.querySelector('{safe}'); "
-                    f"return (el && el.href) ? el.href : null; }}"
-                )
-                if href and "bombaytimes.com" in href and href != page.url:
-                    article_url = href
-                    break
-            except Exception:
-                continue
-
-    if not article_url:
-        logger.error("Could not resolve BT Picks article URL for AMP validation")
-        bt_picks_amp_report_store["overall"] = "FAIL"
-        pytest.fail("Could not resolve BT Picks article URL for AMP validation")
-
-    bt_picks_amp_report_store["article_url"] = article_url
-    logger.info("BT Picks article URL: %s", article_url)
-
-    # ── Step 2: Resolve AMP URL ───────────────────────────────────────────────
-    def _build_amp_url(url: str) -> str:
-        u = url.rstrip("/")
-        m = re.match(r'^(.*)/(\d{10,})$', u)
-        if m:
-            return f"{m.group(1)}/amp/{m.group(2)}"
-        parts = u.rsplit("/", 1)
-        return f"{parts[0]}/amp/{parts[1]}" if len(parts) == 2 else u
-
-    amp_url = _shared.get("bt_picks_amp_url") or _build_amp_url(article_url)
-    bt_picks_amp_report_store["amp_url"] = amp_url
-    logger.info("BT Picks AMP URL: %s", amp_url)
-
-    # ── Step 3: Navigate + listeners ─────────────────────────────────────────
-    ga_calls:          list = []
-    amp_console_errors: list = []
-
-    def _on_response(resp):
-        url = resp.url.lower()
-        if any(kw in url for kw in _GA_KEYWORDS):
-            ga_calls.append({"url": resp.url, "status": resp.status})
-
-    def _on_console(msg):
-        # Only capture console errors — AMP advisories/warnings are informational
-        if msg.type == "error":
-            text = msg.text
-            if any(kw in text.upper() for kw in ["AMP", "AMPHTML", "VALIDATION"]):
-                amp_console_errors.append({"type": msg.type, "text": text})
-
-    def _safe_goto_home_bt():
-        try:
-            page.evaluate("() => { try { window.stop(); } catch(e) {} }")
-        except Exception:
-            pass
-        for _wu in ("commit", "domcontentloaded", "load"):
-            try:
-                page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=_wu)
-                return
-            except Exception:
-                continue
-
-    page.on("response", _on_response)
-    page.on("console", _on_console)
-
-    page_open_ok = False
-    try:
-        logger.info("Navigating to BT Picks AMP page: %s", amp_url)
-        page.goto(amp_url, timeout=60000, wait_until="domcontentloaded")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        page.wait_for_timeout(3000)
-        page_open_ok = True
-        logger.info("BT Picks AMP page opened: %s", page.url)
-    except Exception as exc:
-        logger.error("Failed to open BT Picks AMP page: %s", exc)
-        bt_picks_amp_report_store["page_open"] = False
-        bt_picks_amp_report_store["overall"]   = "FAIL"
-    finally:
-        page.remove_listener("response", _on_response)
-        page.remove_listener("console", _on_console)
-
-    bt_picks_amp_report_store["page_open"] = page_open_ok
-    if not page_open_ok:
-        logger.info("Navigating back to homepage (cleanup)")
-        _safe_goto_home_bt()
-        for entry in category_val_store:
-            if entry.get("page_name") == "BT Picks Detail":
-                entry["amp_overall"] = "FAIL"
-                break
-        return
-
-    # ── Step A: AMP Canonical Validation ─────────────────────────────────────
-    logger.info("--- BT Picks AMP Canonical Validation ---")
-    canonical_result = "FAIL"
-    canonical_url    = ""
-    canonical_error  = ""
-    try:
-        can_loc = page.locator("link[rel='canonical']")
-        if can_loc.count() > 0:
-            canonical_url = can_loc.first.get_attribute("href") or ""
-            bt_picks_amp_report_store["canonical_url"] = canonical_url
-            if not canonical_url:
-                canonical_error = "Canonical href attribute is empty"
-                logger.warning("FAIL BT Picks AMP Canonical: href empty")
-            elif "/amp/" in canonical_url:
-                canonical_error = f"Canonical still contains /amp/: {canonical_url}"
-                logger.warning("FAIL BT Picks AMP Canonical: contains /amp/ — %s", canonical_url)
-            elif canonical_url.rstrip("/") == article_url.rstrip("/"):
-                canonical_result = "PASS"
-                logger.info("PASS BT Picks AMP Canonical: %s", canonical_url)
-            else:
-                canonical_error = (
-                    f"Canonical '{canonical_url}' does not match article '{article_url}'"
-                )
-                logger.warning("FAIL BT Picks AMP Canonical: mismatch — %s", canonical_error)
-        else:
-            canonical_error = "No link[rel='canonical'] found on BT Picks AMP page"
-            logger.warning("FAIL BT Picks AMP Canonical: %s", canonical_error)
-    except Exception as exc:
-        canonical_error = str(exc)
-        logger.error("BT Picks AMP Canonical check raised: %s", exc)
-
-    bt_picks_amp_report_store["canonical_result"] = canonical_result
-    bt_picks_amp_report_store["canonical_error"]  = canonical_error
-
-    # ── Step B: AMP Validation Error Check ───────────────────────────────────
-    logger.info("--- BT Picks AMP Validation Error Check ---")
-    amp_error_status  = "PASS"
-    amp_errors_detail: list = []
-    try:
-        is_amp = page.evaluate("""
-            () => {
-                const html = document.documentElement;
-                return html.hasAttribute('amp') || html.hasAttribute('⚡');
-            }
-        """)
-        if not is_amp:
-            amp_error_status = "FAIL"
-            amp_errors_detail.append(
-                "Page does not have html[amp] or html[⚡] — not a valid AMP page"
-            )
-            logger.warning("FAIL BT Picks AMP: html[amp] attribute missing")
-        else:
-            logger.info("PASS: html[amp] confirmed — valid AMP page")
-
-        if amp_console_errors:
-            amp_error_status = "FAIL"
-            for e in amp_console_errors:
-                msg = f"[{e['type'].upper()}] {e['text']}"
-                amp_errors_detail.append(msg)
-                logger.warning("BT Picks AMP console %s: %s", e["type"], e["text"])
-        else:
-            logger.info("PASS: No AMP validation errors in console")
-    except Exception as exc:
-        amp_error_status = "FAIL"
-        amp_errors_detail.append(f"AMP validation check raised: {exc}")
-        logger.error("BT Picks AMP validation check raised: %s", exc)
-
-    bt_picks_amp_report_store["amp_error_status"] = amp_error_status
-    bt_picks_amp_report_store["amp_errors"]       = amp_errors_detail
-    logger.info(
-        "%s BT Picks AMP Validation: %d issue(s)",
-        "PASS" if amp_error_status == "PASS" else "FAIL",
-        len(amp_errors_detail),
-    )
-
-    # ── Step C: Google Analytics Validation ───────────────────────────────────
-    logger.info("--- BT Picks AMP GA Validation ---")
-    ga_result = "FAIL"
-    ga_error  = ""
-    bt_picks_amp_report_store["ga_calls"] = ga_calls
-    logger.info("GA calls captured on BT Picks AMP page: %d", len(ga_calls))
-    for e in ga_calls:
-        logger.info("  GA [%d] %s", e["status"], e["url"])
-    if ga_calls:
-        bad = [e for e in ga_calls if e["status"] not in (200, 204)]
-        if bad:
-            ga_error = f"{len(bad)} GA call(s) returned error status"
-            logger.warning("FAIL BT Picks AMP GA: %s", ga_error)
-        else:
-            ga_result = "PASS"
-            logger.info("PASS BT Picks AMP GA: %d call(s) fired", len(ga_calls))
-    else:
-        ga_error = "No GA network calls captured on BT Picks AMP page"
-        logger.warning("FAIL BT Picks AMP GA: %s", ga_error)
-
-    bt_picks_amp_report_store["ga_result"] = ga_result
-    bt_picks_amp_report_store["ga_error"]  = ga_error
-
-    # ── Overall result ────────────────────────────────────────────────────────
-    overall = "PASS" if all([
-        canonical_result == "PASS",
-        amp_error_status == "PASS",
-        ga_result        == "PASS",
-    ]) else "FAIL"
-    bt_picks_amp_report_store["overall"] = overall
-    logger.info("BT Picks AMP Overall: %s", overall)
-    logger.info(
-        "  Canonical=%s | AMP Errors=%s | GA=%s",
-        canonical_result, amp_error_status, ga_result,
-    )
-
-    # Inject AMP result into the matching category_val_store entry
-    for entry in category_val_store:
-        if entry.get("page_name") == "BT Picks Detail":
-            entry["amp_overall"]          = overall
-            entry["amp_canonical_result"] = canonical_result
-            entry["amp_error_status"]     = amp_error_status
-            entry["amp_ga_result"]        = ga_result
-            break
-
-    logger.info("Navigating back to homepage (cleanup)")
-    _safe_goto_home_bt()
-    logger.info("URL after return: %s", page.url)
-    _assert_on_homepage(page)
-    logger.info("PASS: Returned to homepage")
-    logger.info("=== END: test_bt_picks_amp_validation ===")
+    """AMP version of the article opened by test_bt_picks_detail_flow: canonical, AMP validity, GA."""
+    _amp_validation_flow(page, bt_picks_amp_report_store, category_val_store, "bt_picks")
 
 
 def test_intimate_diaries_detail_flow(page, category_val_store):
@@ -2702,7 +1971,7 @@ def test_intimate_diaries_detail_flow(page, category_val_store):
     Runs AFTER BT Picks Detail.
     1. Navigate to Intimate Diaries listing: /intimate-diaries
     2. Locate first article near the 'Tanisha Rao' author section and click it.
-    3. Validate the detail page: 5 s hold + canonical + GA (recorded via _nav_and_validate).
+    3. Validate the detail page: GA wait + canonical + GA (recorded via _nav_and_validate).
        Canonical URL MUST exactly match current page URL.
     """
     logger.info("=== START: test_intimate_diaries_detail_flow ===")
@@ -2774,7 +2043,7 @@ def test_intimate_diaries_detail_flow(page, category_val_store):
         logger.error("No Intimate Diaries article link found via JavaScript extraction")
         pytest.fail("Could not find any Intimate Diaries article link on the listing page")
 
-    # ── Step 4: Detail page — 5 s hold + canonical + GA ───────────────────────
+    # ── Step 4: Detail page — GA wait + canonical + GA ───────────────────────
     try:
         logger.info("Clicking first Intimate Diaries article and validating detail page")
         _nav_and_validate(
@@ -2804,256 +2073,8 @@ def test_intimate_diaries_detail_flow(page, category_val_store):
 
 
 def test_intimate_diaries_amp_validation(page, intimate_diaries_amp_report_store, category_val_store):
-    """
-    Runs AFTER test_intimate_diaries_detail_flow.
-    Uses the same Intimate Diaries article URL; inserts amp/ before the numeric ID to form
-    the AMP URL, then validates:
-      A. Canonical — must match non-AMP Intimate Diaries article URL (no /amp/).
-      B. AMP validation errors — html[amp] check + console error listener.
-      C. Google Analytics — same GA keyword match used across the suite.
-    Results written to intimate_diaries_amp_report_store (dedicated HTML section) and
-    injected into the matching category_val_store entry for the AMP column.
-    No existing validations are changed.
-    """
-    logger.info("=== START: test_intimate_diaries_amp_validation ===")
-
-    intimate_diaries_amp_report_store["run"] = True
-    home = HomePage(page)
-
-    # ── Step 1: Resolve the Intimate Diaries article URL ─────────────────────
-    article_url = _shared.get("intimate_diaries_article_url")
-    if not article_url:
-        logger.warning("Intimate Diaries article URL not set — navigating to listing for fallback")
-        home.goto("/intimate-diaries")
-        try:
-            page.wait_for_load_state("load", timeout=15000)
-        except Exception:
-            pass
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        for sel in ["a[href*='/intimate-diaries/']"]:
-            try:
-                safe = sel.replace("'", "\\'")
-                href = page.evaluate(
-                    f"() => {{ const els = [...document.querySelectorAll('{safe}')]"
-                    f".filter(a => a.href && !a.href.endsWith('/intimate-diaries/'));"
-                    f" return els.length > 0 ? els[0].href : null; }}"
-                )
-                if href and "bombaytimes.com" in href and href != page.url:
-                    article_url = href
-                    break
-            except Exception:
-                continue
-
-    if not article_url:
-        logger.error("Could not resolve Intimate Diaries article URL for AMP validation")
-        intimate_diaries_amp_report_store["overall"] = "FAIL"
-        pytest.fail("Could not resolve Intimate Diaries article URL for AMP validation")
-
-    intimate_diaries_amp_report_store["article_url"] = article_url
-    logger.info("Intimate Diaries article URL: %s", article_url)
-
-    # ── Step 2: Resolve AMP URL ───────────────────────────────────────────────
-    def _build_amp_url(url: str) -> str:
-        u = url.rstrip("/")
-        m = re.match(r'^(.*)/(\d{10,})$', u)
-        if m:
-            return f"{m.group(1)}/amp/{m.group(2)}"
-        parts = u.rsplit("/", 1)
-        return f"{parts[0]}/amp/{parts[1]}" if len(parts) == 2 else u
-
-    amp_url = _shared.get("intimate_diaries_amp_url") or _build_amp_url(article_url)
-    intimate_diaries_amp_report_store["amp_url"] = amp_url
-    logger.info("Intimate Diaries AMP URL: %s", amp_url)
-
-    # ── Step 3: Navigate + listeners ─────────────────────────────────────────
-    ga_calls:          list = []
-    amp_console_errors: list = []
-
-    def _on_response(resp):
-        url = resp.url.lower()
-        if any(kw in url for kw in _GA_KEYWORDS):
-            ga_calls.append({"url": resp.url, "status": resp.status})
-
-    def _on_console(msg):
-        # Only capture console errors — AMP advisories/warnings are informational
-        if msg.type == "error":
-            text = msg.text
-            if any(kw in text.upper() for kw in ["AMP", "AMPHTML", "VALIDATION"]):
-                amp_console_errors.append({"type": msg.type, "text": text})
-
-    def _safe_goto_home_id():
-        try:
-            page.evaluate("() => { try { window.stop(); } catch(e) {} }")
-        except Exception:
-            pass
-        for _wu in ("commit", "domcontentloaded", "load"):
-            try:
-                page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=_wu)
-                return
-            except Exception:
-                continue
-
-    page.on("response", _on_response)
-    page.on("console", _on_console)
-
-    page_open_ok = False
-    try:
-        logger.info("Navigating to Intimate Diaries AMP page: %s", amp_url)
-        page.goto(amp_url, timeout=60000, wait_until="domcontentloaded")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        page.wait_for_timeout(3000)
-        page_open_ok = True
-        logger.info("Intimate Diaries AMP page opened: %s", page.url)
-    except Exception as exc:
-        logger.error("Failed to open Intimate Diaries AMP page: %s", exc)
-        intimate_diaries_amp_report_store["page_open"] = False
-        intimate_diaries_amp_report_store["overall"]   = "FAIL"
-    finally:
-        page.remove_listener("response", _on_response)
-        page.remove_listener("console", _on_console)
-
-    intimate_diaries_amp_report_store["page_open"] = page_open_ok
-    if not page_open_ok:
-        logger.info("Navigating back to homepage (cleanup)")
-        _safe_goto_home_id()
-        for entry in category_val_store:
-            if entry.get("page_name") == "Intimate Diaries Detail":
-                entry["amp_overall"] = "FAIL"
-                break
-        return
-
-    # ── Step A: AMP Canonical Validation ─────────────────────────────────────
-    logger.info("--- Intimate Diaries AMP Canonical Validation ---")
-    canonical_result = "FAIL"
-    canonical_url    = ""
-    canonical_error  = ""
-    try:
-        can_loc = page.locator("link[rel='canonical']")
-        if can_loc.count() > 0:
-            canonical_url = can_loc.first.get_attribute("href") or ""
-            intimate_diaries_amp_report_store["canonical_url"] = canonical_url
-            if not canonical_url:
-                canonical_error = "Canonical href attribute is empty"
-                logger.warning("FAIL Intimate Diaries AMP Canonical: href empty")
-            elif "/amp/" in canonical_url:
-                canonical_error = f"Canonical still contains /amp/: {canonical_url}"
-                logger.warning("FAIL Intimate Diaries AMP Canonical: contains /amp/ — %s", canonical_url)
-            elif canonical_url.rstrip("/") == article_url.rstrip("/"):
-                canonical_result = "PASS"
-                logger.info("PASS Intimate Diaries AMP Canonical: %s", canonical_url)
-            else:
-                canonical_error = (
-                    f"Canonical '{canonical_url}' does not match article '{article_url}'"
-                )
-                logger.warning("FAIL Intimate Diaries AMP Canonical: mismatch — %s", canonical_error)
-        else:
-            canonical_error = "No link[rel='canonical'] found on Intimate Diaries AMP page"
-            logger.warning("FAIL Intimate Diaries AMP Canonical: %s", canonical_error)
-    except Exception as exc:
-        canonical_error = str(exc)
-        logger.error("Intimate Diaries AMP Canonical check raised: %s", exc)
-
-    intimate_diaries_amp_report_store["canonical_result"] = canonical_result
-    intimate_diaries_amp_report_store["canonical_error"]  = canonical_error
-
-    # ── Step B: AMP Validation Error Check ───────────────────────────────────
-    logger.info("--- Intimate Diaries AMP Validation Error Check ---")
-    amp_error_status  = "PASS"
-    amp_errors_detail: list = []
-    try:
-        is_amp = page.evaluate("""
-            () => {
-                const html = document.documentElement;
-                return html.hasAttribute('amp') || html.hasAttribute('⚡');
-            }
-        """)
-        if not is_amp:
-            amp_error_status = "FAIL"
-            amp_errors_detail.append(
-                "Page does not have html[amp] or html[⚡] — not a valid AMP page"
-            )
-            logger.warning("FAIL Intimate Diaries AMP: html[amp] attribute missing")
-        else:
-            logger.info("PASS: html[amp] confirmed — valid AMP page")
-
-        if amp_console_errors:
-            amp_error_status = "FAIL"
-            for e in amp_console_errors:
-                msg = f"[{e['type'].upper()}] {e['text']}"
-                amp_errors_detail.append(msg)
-                logger.warning("Intimate Diaries AMP console %s: %s", e["type"], e["text"])
-        else:
-            logger.info("PASS: No AMP validation errors in console")
-    except Exception as exc:
-        amp_error_status = "FAIL"
-        amp_errors_detail.append(f"AMP validation check raised: {exc}")
-        logger.error("Intimate Diaries AMP validation check raised: %s", exc)
-
-    intimate_diaries_amp_report_store["amp_error_status"] = amp_error_status
-    intimate_diaries_amp_report_store["amp_errors"]       = amp_errors_detail
-    logger.info(
-        "%s Intimate Diaries AMP Validation: %d issue(s)",
-        "PASS" if amp_error_status == "PASS" else "FAIL",
-        len(amp_errors_detail),
-    )
-
-    # ── Step C: Google Analytics Validation ───────────────────────────────────
-    logger.info("--- Intimate Diaries AMP GA Validation ---")
-    ga_result = "FAIL"
-    ga_error  = ""
-    intimate_diaries_amp_report_store["ga_calls"] = ga_calls
-    logger.info("GA calls captured on Intimate Diaries AMP page: %d", len(ga_calls))
-    for e in ga_calls:
-        logger.info("  GA [%d] %s", e["status"], e["url"])
-    if ga_calls:
-        bad = [e for e in ga_calls if e["status"] not in (200, 204)]
-        if bad:
-            ga_error = f"{len(bad)} GA call(s) returned error status"
-            logger.warning("FAIL Intimate Diaries AMP GA: %s", ga_error)
-        else:
-            ga_result = "PASS"
-            logger.info("PASS Intimate Diaries AMP GA: %d call(s) fired", len(ga_calls))
-    else:
-        ga_error = "No GA network calls captured on Intimate Diaries AMP page"
-        logger.warning("FAIL Intimate Diaries AMP GA: %s", ga_error)
-
-    intimate_diaries_amp_report_store["ga_result"] = ga_result
-    intimate_diaries_amp_report_store["ga_error"]  = ga_error
-
-    # ── Overall result ────────────────────────────────────────────────────────
-    overall = "PASS" if all([
-        canonical_result == "PASS",
-        amp_error_status == "PASS",
-        ga_result        == "PASS",
-    ]) else "FAIL"
-    intimate_diaries_amp_report_store["overall"] = overall
-    logger.info("Intimate Diaries AMP Overall: %s", overall)
-    logger.info(
-        "  Canonical=%s | AMP Errors=%s | GA=%s",
-        canonical_result, amp_error_status, ga_result,
-    )
-
-    # Inject AMP result into the matching category_val_store entry
-    for entry in category_val_store:
-        if entry.get("page_name") == "Intimate Diaries Detail":
-            entry["amp_overall"]          = overall
-            entry["amp_canonical_result"] = canonical_result
-            entry["amp_error_status"]     = amp_error_status
-            entry["amp_ga_result"]        = ga_result
-            break
-
-    logger.info("Navigating back to homepage (cleanup)")
-    _safe_goto_home_id()
-    logger.info("URL after return: %s", page.url)
-    _assert_on_homepage(page)
-    logger.info("PASS: Returned to homepage")
-    logger.info("=== END: test_intimate_diaries_amp_validation ===")
+    """AMP version of the article opened by test_intimate_diaries_detail_flow: canonical, AMP validity, GA."""
+    _amp_validation_flow(page, intimate_diaries_amp_report_store, category_val_store, "intimate_diaries")
 
 
 def test_astro_trends_detail_flow(page, category_val_store):
@@ -3061,7 +2082,7 @@ def test_astro_trends_detail_flow(page, category_val_store):
     Runs AFTER Intimate Diaries Detail.
     1. Navigate to Astro Trends subcategory listing: /astro/trends
     2. Click the first article available on the listing page.
-    3. Validate the detail page: 5 s hold + canonical + GA (recorded via _nav_and_validate).
+    3. Validate the detail page: GA wait + canonical + GA (recorded via _nav_and_validate).
        Canonical URL MUST exactly match current page URL.
     """
     logger.info("=== START: test_astro_trends_detail_flow ===")
@@ -3123,7 +2144,7 @@ def test_astro_trends_detail_flow(page, category_val_store):
         logger.error("No Astro Trends article link found via JavaScript extraction")
         pytest.fail("Could not find any article link on the /astro/trends listing page")
 
-    # ── Step 4: Detail page — 5 s hold + canonical + GA ───────────────────────
+    # ── Step 4: Detail page — GA wait + canonical + GA ───────────────────────
     try:
         logger.info("Clicking first Astro Trends article and validating detail page")
         _nav_and_validate(
@@ -3153,254 +2174,8 @@ def test_astro_trends_detail_flow(page, category_val_store):
 
 
 def test_astro_trends_amp_validation(page, astro_trends_amp_report_store, category_val_store):
-    """
-    Runs AFTER test_astro_trends_detail_flow.
-    Uses the same Astro Trends article URL; inserts amp/ before the numeric ID to form
-    the AMP URL, then validates:
-      A. Canonical — must match non-AMP Astro Trends article URL (no /amp/).
-      B. AMP validation errors — html[amp] check + console error listener.
-      C. Google Analytics — same GA keyword match used across the suite.
-    Results written to astro_trends_amp_report_store (dedicated HTML section) and
-    injected into the matching category_val_store entry for the AMP column.
-    No existing validations are changed.
-    """
-    logger.info("=== START: test_astro_trends_amp_validation ===")
-
-    astro_trends_amp_report_store["run"] = True
-    home = HomePage(page)
-
-    # ── Step 1: Resolve the Astro Trends article URL ──────────────────────────
-    article_url = _shared.get("astro_trends_article_url")
-    if not article_url:
-        logger.warning("Astro Trends article URL not set — navigating to listing for fallback")
-        home.goto("/astro/trends")
-        try:
-            page.wait_for_load_state("load", timeout=15000)
-        except Exception:
-            pass
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        for sel in ["a[href*='/astro/trends/']", "a[href*='/astro/']"]:
-            try:
-                safe = sel.replace("'", "\\'")
-                href = page.evaluate(
-                    f"() => {{ const el = document.querySelector('{safe}'); "
-                    f"return (el && el.href) ? el.href : null; }}"
-                )
-                if href and "bombaytimes.com" in href and href != page.url:
-                    article_url = href
-                    break
-            except Exception:
-                continue
-
-    if not article_url:
-        logger.error("Could not resolve Astro Trends article URL for AMP validation")
-        astro_trends_amp_report_store["overall"] = "FAIL"
-        pytest.fail("Could not resolve Astro Trends article URL for AMP validation")
-
-    astro_trends_amp_report_store["article_url"] = article_url
-    logger.info("Astro Trends article URL: %s", article_url)
-
-    # ── Step 2: Resolve AMP URL ───────────────────────────────────────────────
-    def _build_amp_url(url: str) -> str:
-        u = url.rstrip("/")
-        m = re.match(r'^(.*)/(\d{10,})$', u)
-        if m:
-            return f"{m.group(1)}/amp/{m.group(2)}"
-        parts = u.rsplit("/", 1)
-        return f"{parts[0]}/amp/{parts[1]}" if len(parts) == 2 else u
-
-    amp_url = _shared.get("astro_trends_amp_url") or _build_amp_url(article_url)
-    astro_trends_amp_report_store["amp_url"] = amp_url
-    logger.info("Astro Trends AMP URL: %s", amp_url)
-
-    # ── Step 3: Navigate + listeners ─────────────────────────────────────────
-    ga_calls:          list = []
-    amp_console_errors: list = []
-
-    def _on_response(resp):
-        url = resp.url.lower()
-        if any(kw in url for kw in _GA_KEYWORDS):
-            ga_calls.append({"url": resp.url, "status": resp.status})
-
-    def _on_console(msg):
-        if msg.type == "error":
-            text = msg.text
-            if any(kw in text.upper() for kw in ["AMP", "AMPHTML", "VALIDATION"]):
-                amp_console_errors.append({"type": msg.type, "text": text})
-
-    def _safe_goto_home_astro():
-        try:
-            page.evaluate("() => { try { window.stop(); } catch(e) {} }")
-        except Exception:
-            pass
-        for _wu in ("commit", "domcontentloaded", "load"):
-            try:
-                page.goto("https://www.bombaytimes.com", timeout=20000, wait_until=_wu)
-                return
-            except Exception:
-                continue
-
-    page.on("response", _on_response)
-    page.on("console", _on_console)
-
-    page_open_ok = False
-    try:
-        logger.info("Navigating to Astro Trends AMP page: %s", amp_url)
-        page.goto(amp_url, timeout=60000, wait_until="domcontentloaded")
-        try:
-            page.wait_for_load_state("networkidle", timeout=10000)
-        except Exception:
-            pass
-        page.wait_for_timeout(3000)
-        page_open_ok = True
-        logger.info("Astro Trends AMP page opened: %s", page.url)
-    except Exception as exc:
-        logger.error("Failed to open Astro Trends AMP page: %s", exc)
-        astro_trends_amp_report_store["page_open"] = False
-        astro_trends_amp_report_store["overall"]   = "FAIL"
-    finally:
-        page.remove_listener("response", _on_response)
-        page.remove_listener("console", _on_console)
-
-    astro_trends_amp_report_store["page_open"] = page_open_ok
-    if not page_open_ok:
-        logger.info("Navigating back to homepage (cleanup)")
-        _safe_goto_home_astro()
-        for entry in category_val_store:
-            if entry.get("page_name") == "Astro Trends Detail":
-                entry["amp_overall"] = "FAIL"
-                break
-        return
-
-    # ── Step A: AMP Canonical Validation ─────────────────────────────────────
-    logger.info("--- Astro Trends AMP Canonical Validation ---")
-    canonical_result = "FAIL"
-    canonical_url    = ""
-    canonical_error  = ""
-    try:
-        can_loc = page.locator("link[rel='canonical']")
-        if can_loc.count() > 0:
-            canonical_url = can_loc.first.get_attribute("href") or ""
-            astro_trends_amp_report_store["canonical_url"] = canonical_url
-            if not canonical_url:
-                canonical_error = "Canonical href attribute is empty"
-                logger.warning("FAIL Astro Trends AMP Canonical: href empty")
-            elif "/amp/" in canonical_url:
-                canonical_error = f"Canonical still contains /amp/: {canonical_url}"
-                logger.warning("FAIL Astro Trends AMP Canonical: contains /amp/ — %s", canonical_url)
-            elif canonical_url.rstrip("/") == article_url.rstrip("/"):
-                canonical_result = "PASS"
-                logger.info("PASS Astro Trends AMP Canonical: %s", canonical_url)
-            else:
-                canonical_error = (
-                    f"Canonical '{canonical_url}' does not match article '{article_url}'"
-                )
-                logger.warning("FAIL Astro Trends AMP Canonical: mismatch — %s", canonical_error)
-        else:
-            canonical_error = "No link[rel='canonical'] found on Astro Trends AMP page"
-            logger.warning("FAIL Astro Trends AMP Canonical: %s", canonical_error)
-    except Exception as exc:
-        canonical_error = str(exc)
-        logger.error("Astro Trends AMP Canonical check raised: %s", exc)
-
-    astro_trends_amp_report_store["canonical_result"] = canonical_result
-    astro_trends_amp_report_store["canonical_error"]  = canonical_error
-
-    # ── Step B: AMP Validation Error Check ───────────────────────────────────
-    logger.info("--- Astro Trends AMP Validation Error Check ---")
-    amp_error_status  = "PASS"
-    amp_errors_detail: list = []
-    try:
-        is_amp = page.evaluate("""
-            () => {
-                const html = document.documentElement;
-                return html.hasAttribute('amp') || html.hasAttribute('⚡');
-            }
-        """)
-        if not is_amp:
-            amp_error_status = "FAIL"
-            amp_errors_detail.append(
-                "Page does not have html[amp] or html[⚡] — not a valid AMP page"
-            )
-            logger.warning("FAIL Astro Trends AMP: html[amp] attribute missing")
-        else:
-            logger.info("PASS: html[amp] confirmed — valid AMP page")
-
-        if amp_console_errors:
-            amp_error_status = "FAIL"
-            for e in amp_console_errors:
-                msg = f"[{e['type'].upper()}] {e['text']}"
-                amp_errors_detail.append(msg)
-                logger.warning("Astro Trends AMP console %s: %s", e["type"], e["text"])
-        else:
-            logger.info("PASS: No AMP validation errors in console")
-    except Exception as exc:
-        amp_error_status = "FAIL"
-        amp_errors_detail.append(f"AMP validation check raised: {exc}")
-        logger.error("Astro Trends AMP validation check raised: %s", exc)
-
-    astro_trends_amp_report_store["amp_error_status"] = amp_error_status
-    astro_trends_amp_report_store["amp_errors"]       = amp_errors_detail
-    logger.info(
-        "%s Astro Trends AMP Validation: %d issue(s)",
-        "PASS" if amp_error_status == "PASS" else "FAIL",
-        len(amp_errors_detail),
-    )
-
-    # ── Step C: Google Analytics Validation ───────────────────────────────────
-    logger.info("--- Astro Trends AMP GA Validation ---")
-    ga_result = "FAIL"
-    ga_error  = ""
-    astro_trends_amp_report_store["ga_calls"] = ga_calls
-    logger.info("GA calls captured on Astro Trends AMP page: %d", len(ga_calls))
-    for e in ga_calls:
-        logger.info("  GA [%d] %s", e["status"], e["url"])
-    if ga_calls:
-        bad = [e for e in ga_calls if e["status"] not in (200, 204)]
-        if bad:
-            ga_error = f"{len(bad)} GA call(s) returned error status"
-            logger.warning("FAIL Astro Trends AMP GA: %s", ga_error)
-        else:
-            ga_result = "PASS"
-            logger.info("PASS Astro Trends AMP GA: %d call(s) fired", len(ga_calls))
-    else:
-        ga_error = "No GA network calls captured on Astro Trends AMP page"
-        logger.warning("FAIL Astro Trends AMP GA: %s", ga_error)
-
-    astro_trends_amp_report_store["ga_result"] = ga_result
-    astro_trends_amp_report_store["ga_error"]  = ga_error
-
-    # ── Overall result ────────────────────────────────────────────────────────
-    overall = "PASS" if all([
-        canonical_result == "PASS",
-        amp_error_status == "PASS",
-        ga_result        == "PASS",
-    ]) else "FAIL"
-    astro_trends_amp_report_store["overall"] = overall
-    logger.info("Astro Trends AMP Overall: %s", overall)
-    logger.info(
-        "  Canonical=%s | AMP Errors=%s | GA=%s",
-        canonical_result, amp_error_status, ga_result,
-    )
-
-    # Inject AMP result into the matching category_val_store entry
-    for entry in category_val_store:
-        if entry.get("page_name") == "Astro Trends Detail":
-            entry["amp_overall"]          = overall
-            entry["amp_canonical_result"] = canonical_result
-            entry["amp_error_status"]     = amp_error_status
-            entry["amp_ga_result"]        = ga_result
-            break
-
-    logger.info("Navigating back to homepage (cleanup)")
-    _safe_goto_home_astro()
-    logger.info("URL after return: %s", page.url)
-    _assert_on_homepage(page)
-    logger.info("PASS: Returned to homepage")
-    logger.info("=== END: test_astro_trends_amp_validation ===")
+    """AMP version of the article opened by test_astro_trends_detail_flow: canonical, AMP validity, GA."""
+    _amp_validation_flow(page, astro_trends_amp_report_store, category_val_store, "astro_trends")
 
 
 def test_google_analytics_tracking(page, ga_report_store):

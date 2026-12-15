@@ -146,16 +146,21 @@ def category_val_store(request):
     return store
 
 
-@pytest.fixture(scope="session")
-def bt_picks_amp_report_store(request):
-    """Session fixture for BT Picks AMP page validation results."""
-    store = {
+def _new_amp_store():
+    """Empty result dict shared by every AMP validation report store."""
+    return {
         "run": False,
         "article_url": "", "amp_url": "", "page_open": None,
         "canonical_result": None, "canonical_url": "", "canonical_error": "",
         "amp_error_status": None, "amp_errors": [],
         "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
     }
+
+
+@pytest.fixture(scope="session")
+def bt_picks_amp_report_store(request):
+    """Session fixture for BT Picks AMP page validation results."""
+    store = _new_amp_store()
     request.session.stash[_bt_picks_amp_store_key] = store
     return store
 
@@ -163,13 +168,7 @@ def bt_picks_amp_report_store(request):
 @pytest.fixture(scope="session")
 def intimate_diaries_amp_report_store(request):
     """Session fixture for Intimate Diaries AMP page validation results."""
-    store = {
-        "run": False,
-        "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    }
+    store = _new_amp_store()
     request.session.stash[_intimate_diaries_amp_store_key] = store
     return store
 
@@ -177,13 +176,7 @@ def intimate_diaries_amp_report_store(request):
 @pytest.fixture(scope="session")
 def festival_amp_report_store(request):
     """Session fixture for Festival AMP page validation results."""
-    store = {
-        "run": False,
-        "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    }
+    store = _new_amp_store()
     request.session.stash[_festival_amp_store_key] = store
     return store
 
@@ -191,13 +184,7 @@ def festival_amp_report_store(request):
 @pytest.fixture(scope="session")
 def astro_trends_amp_report_store(request):
     """Session fixture for Astro Trends AMP page validation results."""
-    store = {
-        "run": False,
-        "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    }
+    store = _new_amp_store()
     request.session.stash[_astro_trends_amp_store_key] = store
     return store
 
@@ -245,13 +232,7 @@ def author_page_report_store(request):
 @pytest.fixture(scope="session")
 def home_page_amp_report_store(request):
     """Session fixture for Home Page AMP validation results."""
-    store = {
-        "run": False,
-        "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    }
+    store = _new_amp_store()
     request.session.stash[_home_amp_store_key] = store
     return store
 
@@ -259,13 +240,7 @@ def home_page_amp_report_store(request):
 @pytest.fixture(scope="session")
 def photo_amp_report_store(request):
     """Session fixture for PhotoStory AMP page validation results."""
-    store = {
-        "run": False,
-        "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    }
+    store = _new_amp_store()
     request.session.stash[_photo_amp_store_key] = store
     return store
 
@@ -277,21 +252,7 @@ def amp_report_store(request):
     Written by test_amp_page_validation; read by conftest to build the
     dedicated AMP Page Validation HTML report section.
     """
-    store = {
-        "run": False,
-        "article_url": "",
-        "amp_url": "",
-        "page_open": None,
-        "canonical_result": None,
-        "canonical_url": "",
-        "canonical_error": "",
-        "amp_error_status": None,
-        "amp_errors": [],
-        "ga_calls": [],
-        "ga_result": None,
-        "ga_error": "",
-        "overall": None,
-    }
+    store = _new_amp_store()
     request.session.stash[_amp_store_key] = store
     return store
 
@@ -427,59 +388,24 @@ def pytest_sessionfinish(session, exitstatus):
 
     cat_data = session.stash.get(_cat_store_key, [])
 
-    amp_data = session.stash.get(_amp_store_key, {
-        "run": False, "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    })
+    amp_data = session.stash.get(_amp_store_key, _new_amp_store())
 
-    photo_amp_data = session.stash.get(_photo_amp_store_key, {
-        "run": False, "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    })
+    photo_amp_data = session.stash.get(_photo_amp_store_key, _new_amp_store())
 
-    bt_picks_amp_data = session.stash.get(_bt_picks_amp_store_key, {
-        "run": False, "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    })
+    bt_picks_amp_data = session.stash.get(_bt_picks_amp_store_key, _new_amp_store())
 
-    intimate_diaries_amp_data = session.stash.get(_intimate_diaries_amp_store_key, {
-        "run": False, "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    })
+    intimate_diaries_amp_data = session.stash.get(_intimate_diaries_amp_store_key, _new_amp_store())
 
-    festival_amp_data = session.stash.get(_festival_amp_store_key, {
-        "run": False, "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    })
+    festival_amp_data = session.stash.get(_festival_amp_store_key, _new_amp_store())
 
-    astro_trends_amp_data = session.stash.get(_astro_trends_amp_store_key, {
-        "run": False, "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    })
+    astro_trends_amp_data = session.stash.get(_astro_trends_amp_store_key, _new_amp_store())
 
     sitemap_rss_data = session.stash.get(_sitemap_rss_store_key, {
         "run": False, "results": [], "total": 0, "passed": 0, "failed": 0,
         "all_sitemaps_ok": False, "all_rss_ok": False, "summary_message": "",
     })
 
-    home_amp_data = session.stash.get(_home_amp_store_key, {
-        "run": False, "article_url": "", "amp_url": "", "page_open": None,
-        "canonical_result": None, "canonical_url": "", "canonical_error": "",
-        "amp_error_status": None, "amp_errors": [],
-        "ga_calls": [], "ga_result": None, "ga_error": "", "overall": None,
-    })
+    home_amp_data = session.stash.get(_home_amp_store_key, _new_amp_store())
 
     author_page_data = session.stash.get(_author_store_key, {
         "run": False, "article_url": "", "author_name": "", "author_clickable": None,
