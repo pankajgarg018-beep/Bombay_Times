@@ -9,6 +9,11 @@ logger = logging.getLogger(__name__)
 # warnings, so a broken menu link is visible in the report instead of hidden.
 FALLBACK_EVENTS: list = []
 
+# The click helpers try several ways to find a link. Pages are already loaded
+# when they run, so a short wait per attempt is enough; long waits only made
+# a failed attempt cost 8-30 s before the next one was tried.
+_CLICK_TIMEOUT_MS = 5000
+
 
 class BasePage:
     """BasePage: reusable methods for all pages.
@@ -38,33 +43,33 @@ class BasePage:
         FALLBACK_EVENTS.append(msg)
         self.goto(path)
 
-    def click(self, locator, timeout: int = 10000):
+    def click(self, locator, timeout: int = 3000):
         """Click a locator with a visible check and explicit wait."""
         try:
             self._ensure_page()
             self.page.wait_for_selector(locator, timeout=timeout)
-            self.page.locator(locator).click()
+            self.page.locator(locator).click(timeout=_CLICK_TIMEOUT_MS)
             return True
         except Exception:
             return False
 
-    def click_role(self, role: str, name: str, timeout: int = 8000):
+    def click_role(self, role: str, name: str, timeout: int = 3000):
         """Try to click a control by ARIA role first (more robust for accessible sites)."""
         try:
             self._ensure_page()
             self.page.get_by_role(role, name=name).wait_for(state="visible", timeout=timeout)
-            self.page.get_by_role(role, name=name).click()
+            self.page.get_by_role(role, name=name).click(timeout=_CLICK_TIMEOUT_MS)
             return True
         except Exception:
             return False
 
-    def click_href_contains(self, href_segment: str, timeout: int = 8000):
+    def click_href_contains(self, href_segment: str, timeout: int = 3000):
         """Fallback: click an anchor whose href contains the provided segment."""
         locator = f'a[href*="{href_segment}"]'
         try:
             self._ensure_page()
             self.page.wait_for_selector(locator, timeout=timeout)
-            self.page.locator(locator).first.click()
+            self.page.locator(locator).first.click(timeout=_CLICK_TIMEOUT_MS)
             return True
         except Exception:
             return False
