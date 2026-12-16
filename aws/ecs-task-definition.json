@@ -1,0 +1,32 @@
+{
+  "family": "bombaytimes-tests",
+  "requiresCompatibilities": ["FARGATE"],
+  "networkMode": "awsvpc",
+  "cpu": "2048",
+  "memory": "4096",
+  "runtimePlatform": { "operatingSystemFamily": "LINUX", "cpuArchitecture": "X86_64" },
+  "executionRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/ecsTaskExecutionRole",
+  "taskRoleArn": "arn:aws:iam::<ACCOUNT_ID>:role/bombaytimes-tests-task-role",
+  "containerDefinitions": [
+    {
+      "name": "bombaytimes-tests",
+      "image": "<ACCOUNT_ID>.dkr.ecr.<REGION>.amazonaws.com/bombaytimes-tests:latest",
+      "essential": true,
+      "environment": [
+        { "name": "AWS_SECRET_ID", "value": "bombaytimes/automation/email" },
+        { "name": "AWS_REGION",    "value": "<REGION>" },
+        { "name": "EMAIL_METHOD",  "value": "smtp" },
+        { "name": "EMAIL_TO",      "value": "pankaj.garg1@timesofindia.com" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/bombaytimes-tests",
+          "awslogs-region": "<REGION>",
+          "awslogs-stream-prefix": "run",
+          "awslogs-create-group": "true"
+        }
+      }
+    }
+  ]
+}

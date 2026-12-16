@@ -51,8 +51,14 @@ _EMAIL_CONFIG: dict = {
     "from_addr": os.environ.get("EMAIL_FROM", "pankajgarg018@gmail.com"),       # sender e-mail address
     "username":  os.environ.get("EMAIL_USER", "pankajgarg018@gmail.com"),       # leave empty for anonymous relay
     "password":  os.environ.get("EMAIL_PASSWORD", ""),   # never hard-code — set EMAIL_PASSWORD
-    "to_addrs":  ["Pankaj.garg1@timesofindia.com"],
+    # Comma-separated list in EMAIL_TO overrides the default recipient
+    "to_addrs":  [a.strip() for a in os.environ.get("EMAIL_TO", "Pankaj.garg1@timesofindia.com").split(",") if a.strip()],
 }
+
+
+# Docker gives Chrome only 64 MB of shared memory, which makes it crash on
+# long runs; on Linux tell Chrome to use /tmp instead
+_CHROME_ARGS = ["--disable-dev-shm-usage"] if sys.platform.startswith("linux") else []
 
 
 # ── Session-level stash keys (one per report-store fixture) ───────────────────
@@ -282,9 +288,9 @@ def browser(playwright_instance):
             break
     headless = _session["headless"]
     b = (
-        playwright_instance.chromium.launch(executable_path=exe, headless=headless)
+        playwright_instance.chromium.launch(executable_path=exe, headless=headless, args=_CHROME_ARGS)
         if exe
-        else playwright_instance.chromium.launch(headless=headless)
+        else playwright_instance.chromium.launch(headless=headless, args=_CHROME_ARGS)
     )
     yield b
     b.close()
@@ -1849,7 +1855,7 @@ def _generate_pdf_report(html_path: pathlib.Path) -> pathlib.Path:
         # Headless, so it also works on servers without a screen
         launch_kwargs = dict(
             headless=True,
-            args=["--no-first-run", "--no-default-browser-check", "--disable-extensions"],
+            args=["--no-first-run", "--no-default-browser-check", "--disable-extensions"] + _CHROME_ARGS,
         )
         if chrome_exe:
             launch_kwargs["executable_path"] = chrome_exe

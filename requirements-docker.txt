@@ -1,0 +1,2 @@
+# Extra dependencies for the Docker image only
+boto3==1.45.1   # reads email settings from AWS Secrets Manager (docker/load_aws_secret.py)

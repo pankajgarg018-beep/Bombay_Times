@@ -125,6 +125,13 @@ python send_report.py
 
 ---
 
+## Running in Docker / AWS
+
+See [aws/README.md](aws/README.md): Dockerfile, AWS Secrets Manager for the
+email settings, ECS Fargate task and a daily EventBridge schedule.
+
+---
+
 ## Running on a Linux Server
 
 ```bash

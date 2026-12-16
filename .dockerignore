@@ -1,0 +1,14 @@
+.git
+.gitattributes
+.claude
+.venv
+.pytest_cache
+.test-artifacts
+**/__pycache__
+*.pyc
+reports
+scheduler
+.env
+*.env
+Dockerfile
+.dockerignore
