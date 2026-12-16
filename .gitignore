@@ -28,3 +28,4 @@ reports/*.pdf
 reports/*.log
 *.pyc
 reports/daily_logs/
+scheduler/*.env

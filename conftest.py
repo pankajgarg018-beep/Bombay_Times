@@ -42,7 +42,8 @@ def _esc(text: str) -> str:
 #   Internal relay (no auth)     : <your-relay-host>   port=25   use_tls=False
 _EMAIL_CONFIG: dict = {
     "enabled":   True,
-    "method":    os.environ.get("EMAIL_METHOD", "outlook").strip().lower(),
+    # Outlook (desktop, Windows only) by default on Windows; SMTP elsewhere, e.g. a Linux server
+    "method":    os.environ.get("EMAIL_METHOD", "outlook" if sys.platform == "win32" else "smtp").strip().lower(),
     "outlook_account": os.environ.get("EMAIL_OUTLOOK_ACCOUNT", "pankaj.garg1@timesofindia.com"),
     "smtp_host": os.environ.get("EMAIL_SMTP_HOST",   "smtp.gmail.com"),   # required — e.g. "smtp.office365.com"
     "smtp_port": int(os.environ.get("EMAIL_SMTP_PORT", "587")),
@@ -1845,13 +1846,10 @@ def _generate_pdf_report(html_path: pathlib.Path) -> pathlib.Path:
         file_uri  = html_path.resolve().as_uri()
         chrome_exe = _find_chromium_exe()
 
-        # Use headless=False + off-screen window — same mode as test suite browser.
-        # headless=True requires the separate headless-shell binary which may be absent.
+        # Headless, so it also works on servers without a screen
         launch_kwargs = dict(
-            headless=False,
-            args=["--window-position=-10000,-10000", "--window-size=1,1",
-                  "--no-first-run", "--no-default-browser-check",
-                  "--disable-extensions"],
+            headless=True,
+            args=["--no-first-run", "--no-default-browser-check", "--disable-extensions"],
         )
         if chrome_exe:
             launch_kwargs["executable_path"] = chrome_exe
